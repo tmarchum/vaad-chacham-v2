@@ -1,89 +1,88 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/hooks/useAuth'
-import { Building2, Home, ChevronLeft, CheckCircle2, Loader2, LogOut } from 'lucide-react'
+import { Building2, Home, CheckCircle2, Loader2, LogOut, Link2 } from 'lucide-react'
 import { BrandLogo } from '@/components/common/BrandLogo'
+import { parseJoinCode, readJoinCode, saveJoinCode, clearJoinCode } from '@/lib/joinLink'
 
 /**
- * Full-screen wizard shown after Google login when the user's email
- * doesn't match any existing unit_residents record.
+ * Shown after Google login when the user's email doesn't match any resident
+ * the committee registered.
  *
- * Step 1 — pick a building
- * Step 2 — pick your unit within that building
- * Confirm → links profile.unit_id / building_id
+ * The building comes from the building's own link (/b/<code>): there is no
+ * list of buildings to choose from. Step 1 is shown only to someone who
+ * arrived without a link, and asks for it. Step 2 — pick your apartment.
+ * Confirm → the request waits for the committee.
  */
 export function ResidentOnboarding() {
   const { user, completeOnboarding, signOut } = useAuth()
 
-  const [step, setStep]                   = useState(1)
-  const [buildings, setBuildings]         = useState([])
+  const [code, setCode]                   = useState(() => readJoinCode())
+  const [building, setBuilding]           = useState(null)
   const [units, setUnits]                 = useState([])
-  const [selectedBuilding, setSelectedBuilding] = useState(null)
   const [selectedUnit, setSelectedUnit]   = useState(null)
-  const [loadingBuildings, setLoadingBuildings] = useState(true)
-  const [loadingUnits, setLoadingUnits]   = useState(false)
+  const [loading, setLoading]             = useState(!!readJoinCode())
   const [saving, setSaving]               = useState(false)
   const [error, setError]                 = useState(null)
+  const [pasted, setPasted]               = useState('')
+  const [attempt, setAttempt]             = useState(0)
 
-  // Load all buildings on mount — direct query now works via new RLS policy
+  // The link's code → its building and apartments
   useEffect(() => {
-    // Safe, non-sensitive list via SECURITY DEFINER RPC (no bank details exposed)
-    supabase
-      .rpc('onboarding_buildings')
-      .then(({ data, error }) => {
-        if (error) {
-          console.error('buildings query error:', error)
-          setError(`שגיאה בטעינת בניינים: ${error.message}`)
-        } else {
-          setBuildings(data || [])
-        }
-        setLoadingBuildings(false)
-      })
-  }, [])
-
-  // Load units when a building is selected
-  useEffect(() => {
-    if (!selectedBuilding) return
-    setLoadingUnits(true)
-    setUnits([])
-    setSelectedUnit(null)
-    supabase
-      .rpc('onboarding_units', { p_building: selectedBuilding.id })
-      .then(({ data, error }) => {
-        if (error) console.error('units query error:', error)
+    if (!code) return
+    let stale = false
+    Promise.all([
+      supabase.rpc('join_link_building', { p_code: code }),
+      supabase.rpc('join_link_units', { p_code: code }),
+    ]).then(([b, u]) => {
+      if (stale) return
+      const found = b.data?.[0]
+      if (b.error || u.error) {
+        setError('לא הצלחנו לטעון את הבניין. בדקו את החיבור ונסו שוב.')
+      } else if (!found) {
+        // An old or mistyped link: forget it, ask for the current one
+        clearJoinCode()
+        setCode(null)
+        setError('הקישור הזה כבר לא בתוקף. בקשו מוועד הבית את הקישור העדכני.')
+      } else {
+        setBuilding(found)
         // number is text — sort numerically (1,2,3,…,10) not lexically (1,10,2,…)
-        const sorted = (data || []).slice().sort(
-          (a, b) => (parseInt(a.number, 10) || 0) - (parseInt(b.number, 10) || 0)
-        )
-        setUnits(sorted)
-        setLoadingUnits(false)
-      })
-  }, [selectedBuilding])
+        setUnits((u.data || []).slice().sort((x, y) => (parseInt(x.number, 10) || 0) - (parseInt(y.number, 10) || 0)))
+      }
+      setLoading(false)
+    })
+    return () => { stale = true }
+  }, [code, attempt])
 
-  const handlePickBuilding = (b) => {
-    setSelectedBuilding(b)
-    setStep(2)
-  }
+  const step = code && building ? 2 : 1
+  const loadingUnits = loading
+  const selectedBuilding = building
 
-  const handleBack = () => {
-    setStep(1)
-    setSelectedBuilding(null)
+  const handlePaste = (ev) => {
+    ev.preventDefault()
+    const parsed = parseJoinCode(pasted)
+    if (!parsed) { setError('זה לא נראה כמו קישור של בניין. הדביקו את הקישור כפי שקיבלתם מהוועד.'); return }
+    saveJoinCode(parsed)
     setSelectedUnit(null)
+    setError(null)
+    setLoading(true)
+    setCode(parsed)
+    setAttempt((n) => n + 1)
   }
 
   const handleConfirm = async () => {
-    if (!selectedUnit || !selectedBuilding) return
+    if (!selectedUnit || !code) return
     setSaving(true)
     setError(null)
     try {
-      // Link the profile to the chosen unit/building. The unit_residents row
-      // (primary resident) is created right after, in the mandatory
-      // RequirePrimaryResident step in the portal — once the profile is linked
-      // the resident is authorised to write it.
-      await completeOnboarding(selectedUnit.id, selectedBuilding.id)
+      // Links the profile to the chosen apartment, inside the link's building.
+      // The unit_residents row (primary resident) is created right after, in
+      // the mandatory RequirePrimaryResident step in the portal.
+      await completeOnboarding(code, selectedUnit.id)
+      clearJoinCode()
     } catch (e) {
       console.error('onboarding error', e)
-      setError('אירעה שגיאה. נסה שוב.')
+      setError('אירעה שגיאה. נסו שוב.')
       setSaving(false)
     }
   }
@@ -131,7 +130,7 @@ export function ResidentOnboarding() {
                   {s < step ? <CheckCircle2 className="h-4 w-4" /> : s}
                 </div>
                 <span className={`text-xs font-medium ${s === step ? 'text-blue-600' : 'text-gray-400'}`}>
-                  {s === 1 ? 'בחר בניין' : 'בחר דירה'}
+                  {s === 1 ? 'קישור הבניין' : 'בחירת דירה'}
                 </span>
                 {s < 2 && <div className="w-6 h-px bg-gray-200 mx-1" />}
               </div>
@@ -142,42 +141,44 @@ export function ResidentOnboarding() {
         {/* Content */}
         <div className="px-8 pb-8">
 
-          {/* ── Step 1: Building list ── */}
+          {/* ── Step 1: no link yet ── */}
           {step === 1 && (
             <div className="mt-4">
-              <p className="text-sm text-gray-500 mb-4">באיזה בניין אתם גרים?</p>
-              {loadingBuildings ? (
+              {code && loading ? (
                 <div className="flex justify-center py-10">
                   <Loader2 className="h-6 w-6 animate-spin text-blue-500" />
                 </div>
-              ) : buildings.length === 0 ? (
-                <div className="text-center py-10 text-gray-400 text-sm">
-                  אין בניינים רשומים במערכת. פנו למנהל הבניין.
-                </div>
               ) : (
-                <div className="space-y-2 max-h-72 overflow-y-auto">
-                  {buildings.map((b) => (
+                <>
+                  <div className="flex items-start gap-3 rounded-xl bg-blue-50 p-4">
+                    <Link2 className="h-5 w-5 text-blue-600 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="text-sm font-bold text-gray-900">מצטרפים דרך קישור הבניין</p>
+                      <p className="text-xs text-gray-500 mt-1">
+                        לכל בניין יש קישור משלו. בקשו אותו מוועד הבית, או סרקו את הקוד שבמודעה בלובי.
+                      </p>
+                    </div>
+                  </div>
+                  <form onSubmit={handlePaste} className="mt-4 space-y-2">
+                    <label htmlFor="join-link" className="text-xs font-medium text-gray-500">קיבלתם קישור? הדביקו אותו כאן</label>
+                    <input
+                      id="join-link"
+                      dir="ltr"
+                      value={pasted}
+                      onChange={(ev) => setPasted(ev.target.value)}
+                      placeholder="app.vaad1.co.il/b/..."
+                      className="w-full rounded-xl border-2 border-gray-100 px-4 py-3 text-sm focus:border-blue-400 focus:outline-none"
+                    />
+                    {error && <p className="text-sm text-red-500">{error}</p>}
                     <button
-                      key={b.id}
-                      onClick={() => handlePickBuilding(b)}
-                      className="w-full flex items-center gap-4 p-4 rounded-xl border-2 border-gray-100 hover:border-blue-400 hover:bg-blue-50 transition-all text-right group"
+                      type="submit"
+                      disabled={!pasted.trim()}
+                      className="w-full flex items-center justify-center gap-2 py-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm transition-all disabled:opacity-40"
                     >
-                      <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-50 to-blue-100 group-hover:from-blue-100 group-hover:to-blue-200 flex items-center justify-center shrink-0 transition-all">
-                        <Building2 className="h-5 w-5 text-blue-600" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-bold text-gray-900">{b.name}</p>
-                        {(() => {
-                          const addr = [[b.street, b.house_number].filter(Boolean).join(' '), b.city].filter(Boolean).join(', ')
-                          return addr ? <p className="text-xs text-gray-400 truncate">{addr}</p> : null
-                        })()}
-                      </div>
-                      {b.total_units && (
-                        <span className="text-xs text-gray-300 shrink-0">{b.total_units} דירות</span>
-                      )}
+                      <Building2 className="h-4 w-4" /> המשך לבניין
                     </button>
-                  ))}
-                </div>
+                  </form>
+                </>
               )}
             </div>
           )}
@@ -186,10 +187,10 @@ export function ResidentOnboarding() {
           {step === 2 && (
             <div className="mt-4">
               <div className="flex items-center gap-2 mb-4">
-                <button onClick={handleBack} className="text-xs text-blue-600 hover:underline flex items-center gap-1 font-medium">
-                  <ChevronLeft className="h-3.5 w-3.5" />
+                <span className="text-xs text-blue-600 flex items-center gap-1 font-medium">
+                  <Building2 className="h-3.5 w-3.5" />
                   {selectedBuilding?.name}
-                </button>
+                </span>
                 <span className="text-gray-300">›</span>
                 <span className="text-xs text-gray-500">בחרו דירה</span>
               </div>

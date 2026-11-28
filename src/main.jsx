@@ -1,6 +1,7 @@
 import { StrictMode, lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter, Routes, Route } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Navigate, useParams } from 'react-router-dom'
+import { parseJoinCode, saveJoinCode } from '@/lib/joinLink'
 import * as Sentry from '@sentry/react'
 import { initTheme } from '@/lib/theme'
 import { initTextSize } from '@/lib/textSize'
@@ -96,6 +97,14 @@ function PageLoader() {
 
 import './index.css'
 
+// A building's own link. Remembers which building, then goes through the
+// ordinary entrance: sign-in if needed, and from there to the apartment list.
+function JoinLink() {
+  const { code } = useParams()
+  saveJoinCode(parseJoinCode(code))
+  return <Navigate to="/" replace />
+}
+
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <ErrorBoundary full>
@@ -105,6 +114,7 @@ createRoot(document.getElementById('root')).render(
         <Routes>
           {/* Public route */}
           <Route path="/login" element={<Login />} />
+          <Route path="/b/:code" element={<JoinLink />} />
           <Route path="/brief/:token" element={<Suspense fallback={<PageLoader />}><IssueBrief /></Suspense>} />
           <Route path="/statement/:token" element={<Suspense fallback={<PageLoader />}><StatementView /></Suspense>} />
 

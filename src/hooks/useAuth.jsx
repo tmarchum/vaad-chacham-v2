@@ -206,12 +206,13 @@ export function AuthProvider({ children }) {
   }, [user])
 
   // Called by ResidentOnboarding after successful unit selection
-  const completeOnboarding = useCallback(async (unitId, buildingId) => {
+  // Joining is only possible inside the building a join link belongs to; the
+  // server checks the apartment against the link and leaves the request
+  // waiting for the committee.
+  const completeOnboarding = useCallback(async (joinCode, unitId) => {
     if (!user) return
-    await supabase
-      .from('profiles')
-      .update({ unit_id: unitId, building_id: buildingId, updated_at: new Date().toISOString() })
-      .eq('id', user.id)
+    const { error } = await supabase.rpc('join_with_link', { p_code: joinCode, p_unit: unitId })
+    if (error) throw error
     localStorage.setItem(ONBOARDING_KEY(user.id), 'manual')
     await fetchProfile(user.id, user.email)
   }, [user, fetchProfile])

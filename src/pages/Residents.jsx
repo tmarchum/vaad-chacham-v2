@@ -13,6 +13,7 @@ import { TabGroup } from '@/components/ui/tabs'
 import { formatDate } from '@/lib/utils'
 import { Plus, Star, User, Phone, Mail, Home, ChevronDown, Pencil, Trash2, Users, LogOut, KeyRound, CalendarClock, PhoneOff, DoorOpen } from 'lucide-react'
 import { toast, toastError } from '@/lib/toast'
+import { BuildingJoinLink } from '@/components/common/BuildingJoinLink'
 
 const EMPTY_FORM = {
   unitId: '', first_name: '', last_name: '', email: '', phone: '',
@@ -274,6 +275,7 @@ function Residents() {
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          <BuildingJoinLink building={selectedBuilding} />
           <label className="h-[38px] px-3.5 rounded-[var(--radius)] border border-[var(--outline-variant)] bg-[var(--surface)] flex items-center gap-2 text-[13px] font-semibold text-[var(--text-secondary)] cursor-pointer select-none">
             <input type="checkbox" checked={showFormer} onChange={(e) => setShowFormer(e.target.checked)} className="h-4 w-4 rounded accent-[var(--primary)]" />
             הצג דיירים שעזבו
