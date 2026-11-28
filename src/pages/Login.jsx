@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { Building2, Wallet, Wrench, Megaphone, Download } from 'lucide-react'
 import { useAuth } from '@/hooks/useAuth'
 import { BrandLogo } from '@/components/common/BrandLogo'
+import { supabase } from '@/lib/supabase'
+import { readJoinCode } from '@/lib/joinLink'
 
 const HIGHLIGHTS = [
   { icon: Wallet, title: 'גבייה ותשלומים', text: 'מעקב חובות, תשלומים והוצאות במקום אחד' },
@@ -14,10 +16,21 @@ export default function Login() {
   const { user, loading, signInWithGoogle } = useAuth()
   const navigate = useNavigate()
   const [error, setError] = useState(null)
+  // The building behind a join link, if the visitor came through one. Only the
+  // name and city are read here (join_link_preview); the rest waits behind sign-in.
+  const [joinBuilding, setJoinBuilding] = useState(null)
 
   useEffect(() => {
     if (!loading && user) navigate('/', { replace: true })
   }, [user, loading, navigate])
+
+  useEffect(() => {
+    const code = readJoinCode()
+    if (!code) return
+    supabase.rpc('join_link_preview', { p_code: code }).then(({ data }) => {
+      if (data?.[0]) setJoinBuilding(data[0])
+    })
+  }, [])
 
   return (
     <div className="min-h-screen grid grid-cols-1 lg:grid-cols-2 bg-[var(--bg)]" dir="rtl">
@@ -71,6 +84,13 @@ export default function Login() {
 
             {/* Google Sign In */}
             <div className="space-y-3">
+              {joinBuilding && (
+                <div className="rounded-[var(--radius)] bg-[var(--surface-secondary)] px-4 py-3 text-center">
+                  <p className="text-[13px] font-bold text-[var(--text-primary)]">הצטרפות ל{joinBuilding.name}</p>
+                  {joinBuilding.city && <p className="text-[12px] text-[var(--text-secondary)]">{joinBuilding.city}</p>}
+                  <p className="text-[12px] text-[var(--text-secondary)] mt-1">התחברו עם Google כדי לבחור את הדירה שלכם</p>
+                </div>
+              )}
               <p className="text-[12px] font-medium text-[var(--text-secondary)] text-center">כניסה באמצעות חשבון גוגל</p>
               <button
                 onClick={async () => {
