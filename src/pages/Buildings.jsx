@@ -1,4 +1,6 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useRef } from 'react'
+import { supabase } from '@/lib/supabase'
+import { toast, toastError } from '@/lib/toast'
 import { useCollection, useBuildingContext } from '@/hooks/useStore'
 import { useAuth } from '@/hooks/useAuth'
 import { Button } from '@/components/ui/button'
@@ -13,7 +15,7 @@ import { StatCard } from '@/components/common/StatCard'
 import { TabGroup } from '@/components/ui/tabs'
 import { Input } from '@/components/ui/input'
 import { formatCurrency, calcUnitFee } from '@/lib/utils'
-import { Building2, Plus, Pencil, Trash2, X, Home, Wallet, AlertTriangle, MapPin, Landmark, Info, CheckCircle2 } from 'lucide-react'
+import { Building2, Plus, Pencil, Trash2, X, Home, Wallet, AlertTriangle, MapPin, Landmark, Info, CheckCircle2, ImagePlus } from 'lucide-react'
 
 const ELEVATOR_OPTIONS = [0,1,2,3,4,5].map(n => ({ value: String(n), label: String(n) }))
 
@@ -107,7 +109,7 @@ const EMPTY_FORM = {
   fee_mode: 'flat',
   monthly_fee: '',
   fee_tiers: [],
-  balance: '', notes: '',
+  balance: '', notes: '', photo_path: '',
 }
 
 function buildAddress(b) {
@@ -238,9 +240,49 @@ function Buildings() {
       fee_tiers: Array.isArray(b.fee_tiers) ? b.fee_tiers : [],
       balance: b.balance ?? '',
       notes: b.notes || '',
+      photo_path: b.photo_path || '',
     })
     setFormOpen(true)
     setDetailBuilding(null)
+  }
+
+  // The building's photo, shown on its join page. Saved at once (not on "save"),
+  // so the join page has it as soon as it is uploaded.
+  const photoInputRef = useRef(null)
+  const [photoBusy, setPhotoBusy] = useState(false)
+  const photoUrl = path => (path ? supabase.storage.from('building-photos').getPublicUrl(path).data.publicUrl : null)
+
+  const handlePhoto = async e => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file || !editingId) return
+    if (!file.type.startsWith('image/')) { toastError('צריך קובץ תמונה'); return }
+    setPhotoBusy(true)
+    const ext = ((file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '')) || 'jpg'
+    const path = `${editingId}/cover-${Date.now()}.${ext}`
+    const { error } = await supabase.storage.from('building-photos').upload(path, file, { contentType: file.type })
+    if (error) { setPhotoBusy(false); toastError('ההעלאה לא הצליחה'); return }
+    const old = form.photo_path
+    const { error: saveErr } = await supabase.from('buildings').update({ photo_path: path }).eq('id', editingId)
+    if (saveErr) { setPhotoBusy(false); toastError('התמונה הועלתה אבל לא נשמרה'); return }
+    if (old) await supabase.storage.from('building-photos').remove([old])
+    setForm(f => ({ ...f, photo_path: path }))
+    await refreshBuildings()
+    setPhotoBusy(false)
+    toast('התמונה עודכנה')
+  }
+
+  const handleRemovePhoto = async () => {
+    if (!editingId || !form.photo_path) return
+    setPhotoBusy(true)
+    const old = form.photo_path
+    const { error } = await supabase.from('buildings').update({ photo_path: null }).eq('id', editingId)
+    if (error) { setPhotoBusy(false); toastError('ההסרה לא הצליחה'); return }
+    await supabase.storage.from('building-photos').remove([old])
+    setForm(f => ({ ...f, photo_path: '' }))
+    await refreshBuildings()
+    setPhotoBusy(false)
+    toast('התמונה הוסרה')
   }
 
   const handleSubmit = async e => {
@@ -289,6 +331,7 @@ function Buildings() {
         : [],
       balance: form.balance ? Number(form.balance) : 0,
       notes: form.notes,
+      photo_path: form.photo_path || null,
     }
     if (editingId) {
       await update(editingId, data)
@@ -629,6 +672,34 @@ function Buildings() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <FormField label="שם בניין" value={form.name} onChange={setField('name')} required />
               <FormField label="כינוי / שם קצר" value={form.alias} onChange={setField('alias')} placeholder="למשל: רמב״א" />
+            </div>
+
+            {/* Photo: shown on the building's join page */}
+            <div>
+              <h4 className="text-sm font-semibold text-[var(--text-primary)] mb-1">תמונת הבניין</h4>
+              <p className="text-[12px] text-[var(--text-muted)] mb-3">התמונה מופיעה בדף ההצטרפות של הבניין, לפני ההתחברות.</p>
+              {!editingId ? (
+                <p className="text-[12px] text-[var(--text-secondary)]">שמרו את הבניין קודם, ואז אפשר להעלות תמונה.</p>
+              ) : (
+                <div className="flex items-center gap-4">
+                  {form.photo_path ? (
+                    <img src={photoUrl(form.photo_path)} alt="תמונת הבניין" className="w-40 h-24 rounded-[var(--radius)] object-cover border border-[var(--outline-variant)]" />
+                  ) : (
+                    <div className="w-40 h-24 rounded-[var(--radius)] border border-dashed border-[var(--outline-variant)] flex items-center justify-center text-[12px] text-[var(--text-muted)]">אין תמונה</div>
+                  )}
+                  <div className="flex flex-col gap-2">
+                    <input ref={photoInputRef} type="file" accept="image/*" className="hidden" onChange={handlePhoto} />
+                    <Button type="button" variant="outline" size="sm" disabled={photoBusy} onClick={() => photoInputRef.current?.click()}>
+                      <ImagePlus className="h-3.5 w-3.5" />{photoBusy ? 'מעדכן...' : form.photo_path ? 'החלף תמונה' : 'העלה תמונה'}
+                    </Button>
+                    {form.photo_path && (
+                      <Button type="button" variant="ghost" size="sm" disabled={photoBusy} onClick={handleRemovePhoto}>
+                        <Trash2 className="h-3.5 w-3.5" />הסר תמונה
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Address */}
