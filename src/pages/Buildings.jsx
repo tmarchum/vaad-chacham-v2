@@ -2,6 +2,7 @@ import { useState, useMemo, useRef } from 'react'
 import { supabase } from '@/lib/supabase'
 import { toast, toastError } from '@/lib/toast'
 import { BuildingJoinLink } from '@/components/common/BuildingJoinLink'
+import { GateSyncQueue } from '@/components/common/GateSyncQueue'
 import { useCollection, useBuildingContext } from '@/hooks/useStore'
 import { useAuth } from '@/hooks/useAuth'
 import { Button } from '@/components/ui/button'
@@ -709,6 +710,15 @@ function Buildings() {
                 <h4 className="text-sm font-semibold text-[var(--text-primary)] mb-1">קישור הצטרפות לבניין</h4>
                 <p className="text-[12px] text-[var(--text-muted)] mb-3">דיירים שנכנסים דרך הקישור בוחרים דירה, והוועד מאשר.</p>
                 <BuildingJoinLink building={{ id: editingId, name: form.name }} inline />
+              </div>
+            )}
+
+            {/* Gate phone changes waiting to be entered in OpenGate by hand */}
+            {editingId && (isAdmin || isCommittee) && (
+              <div>
+                <h4 className="text-sm font-semibold text-[var(--text-primary)] mb-1">עדכונים ל-OpenGate</h4>
+                <p className="text-[12px] text-[var(--text-muted)] mb-3">כל שינוי במספרי השער של דירה נרשם כאן. הזינו אותו ב-OpenGate וסמנו עודכן.</p>
+                <GateSyncQueue buildingId={editingId} />
               </div>
             )}
 
