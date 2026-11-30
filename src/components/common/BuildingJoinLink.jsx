@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -10,8 +10,12 @@ import { Link2, Copy, RefreshCw, Loader2, Download } from 'lucide-react'
 /**
  * The building's own join link, for the committee to hand out: the link, a QR
  * of it for the lobby notice, and a way to replace it if it got around.
+ *
+ * `inline`: shown on the page itself (building settings), loaded as soon as it
+ * appears, so the link is simply there. Without it, the link opens in a dialog
+ * from a button (residents page).
  */
-export function BuildingJoinLink({ building }) {
+export function BuildingJoinLink({ building, inline = false }) {
   const confirm = useConfirm()
   const [open, setOpen] = useState(false)
   const [code, setCode] = useState(null)
@@ -36,6 +40,15 @@ export function BuildingJoinLink({ building }) {
     setBusy(false)
     return true
   }
+
+  // Inline: the link is shown as soon as the settings page has the building.
+  // A building without a link gets one here, on this first load.
+  const buildingId = building?.id
+  useEffect(() => {
+    if (inline && buildingId) load()
+    // load reads only buildingId, so re-running on the id alone is intended
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inline, buildingId])
 
   const handleOpen = () => {
     setOpen(true)
@@ -63,6 +76,41 @@ export function BuildingJoinLink({ building }) {
 
   if (!building) return null
 
+  const panel = !code ? (
+    <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 animate-spin text-[var(--primary)]" /></div>
+  ) : (
+    <div className="space-y-4">
+      <div className="flex items-center gap-2">
+        <input
+          readOnly
+          dir="ltr"
+          value={joinUrl(code)}
+          onFocus={(e) => e.target.select()}
+          aria-label="קישור ההצטרפות"
+          className="flex-1 min-w-0 h-[38px] rounded-[var(--radius)] border border-[var(--outline-variant)] bg-[var(--surface)] px-3 text-[13px]"
+        />
+        <Button onClick={handleCopy}><Copy className="h-4 w-4" />העתק</Button>
+      </div>
+      {qr && (
+        <div className="flex flex-col items-center gap-2">
+          <img src={qr} alt="קוד QR של קישור ההצטרפות" className="w-44 h-44 rounded-[var(--radius)] border border-[var(--outline-variant)]" />
+          <a href={qr} download={`vaad1-join-${code}.png`} className="text-[13px] font-semibold text-[var(--primary)] flex items-center gap-1">
+            <Download className="h-3.5 w-3.5" />הורדת הקוד להדפסה
+          </a>
+        </div>
+      )}
+      <div className="pt-3 border-t border-[var(--outline-variant)] flex items-center justify-between gap-3">
+        <p className="text-[12px] text-[var(--text-muted)]">הקישור הגיע למי שלא צריך? אפשר להחליף אותו.</p>
+        <Button variant="outline" onClick={handleRotate} disabled={busy}>
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+          החלף קישור
+        </Button>
+      </div>
+    </div>
+  )
+
+  if (inline) return panel
+
   return (
     <>
       <Button variant="outline" onClick={handleOpen}>
@@ -74,41 +122,10 @@ export function BuildingJoinLink({ building }) {
           <DialogHeader>
             <DialogTitle>קישור ההצטרפות של {building.name}</DialogTitle>
           </DialogHeader>
-          {!code ? (
-            <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 animate-spin text-[var(--primary)]" /></div>
-          ) : (
-            <div className="space-y-4">
-              <p className="text-[13px] text-[var(--text-secondary)]">
-                מי שפותח את הקישור מגיע ישר לבחירת הדירה בבניין הזה. דייר שבחר דירה ממתין לאישור הוועד, ורק אז רואה את הבניין.
-              </p>
-              <div className="flex items-center gap-2">
-                <input
-                  readOnly
-                  dir="ltr"
-                  value={joinUrl(code)}
-                  onFocus={(e) => e.target.select()}
-                  aria-label="קישור ההצטרפות"
-                  className="flex-1 min-w-0 h-[38px] rounded-[var(--radius)] border border-[var(--outline-variant)] bg-[var(--surface)] px-3 text-[13px]"
-                />
-                <Button onClick={handleCopy}><Copy className="h-4 w-4" />העתק</Button>
-              </div>
-              {qr && (
-                <div className="flex flex-col items-center gap-2">
-                  <img src={qr} alt="קוד QR של קישור ההצטרפות" className="w-44 h-44 rounded-[var(--radius)] border border-[var(--outline-variant)]" />
-                  <a href={qr} download={`vaad1-join-${code}.png`} className="text-[13px] font-semibold text-[var(--primary)] flex items-center gap-1">
-                    <Download className="h-3.5 w-3.5" />הורדת הקוד להדפסה
-                  </a>
-                </div>
-              )}
-              <div className="pt-3 border-t border-[var(--outline-variant)] flex items-center justify-between gap-3">
-                <p className="text-[12px] text-[var(--text-muted)]">הקישור הגיע למי שלא צריך? אפשר להחליף אותו.</p>
-                <Button variant="outline" onClick={handleRotate} disabled={busy}>
-                  {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
-                  החלף קישור
-                </Button>
-              </div>
-            </div>
-          )}
+          <p className="text-[13px] text-[var(--text-secondary)] mb-4">
+            מי שפותח את הקישור מגיע ישר לבחירת הדירה בבניין הזה. דייר שבחר דירה ממתין לאישור הוועד, ורק אז רואה את הבניין.
+          </p>
+          {panel}
         </DialogContent>
       </Dialog>
     </>

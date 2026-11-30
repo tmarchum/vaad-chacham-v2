@@ -708,7 +708,7 @@ function Buildings() {
               <div>
                 <h4 className="text-sm font-semibold text-[var(--text-primary)] mb-1">קישור הצטרפות לבניין</h4>
                 <p className="text-[12px] text-[var(--text-muted)] mb-3">דיירים שנכנסים דרך הקישור בוחרים דירה, והוועד מאשר.</p>
-                <BuildingJoinLink building={{ id: editingId, name: form.name }} />
+                <BuildingJoinLink building={{ id: editingId, name: form.name }} inline />
               </div>
             )}
 
