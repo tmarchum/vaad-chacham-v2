@@ -133,7 +133,7 @@ function Dashboard() {
     .slice(0, 4)
 
   // ── Expenses ──
-  const monthExpenses = expenses.filter((e) => e.date?.startsWith(currentMonth))
+  const monthExpenses = expenses.filter((e) => e.date?.startsWith(currentMonth) && !e.off_balance)
   const totalExpenses = monthExpenses.reduce((s, e) => s + (Number(e.amount) || 0), 0)
   const topCategories = Object.entries(
     monthExpenses.reduce((m, e) => { const k = e.category || 'אחר'; m[k] = (m[k] || 0) + (Number(e.amount) || 0); return m }, {})

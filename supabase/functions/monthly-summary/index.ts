@@ -61,7 +61,7 @@ Deno.serve(async (req) => {
       const [unitsRes, paymentsRes, expensesRes] = await Promise.all([
         sb.from("units").select("id").eq("building_id", b.id),
         sb.from("payments").select("amount, status").eq("building_id", b.id).eq("month", month),
-        sb.from("expenses").select("amount").eq("building_id", b.id).gte("date", `${month}-01`).lt("date", nextMonth),
+        sb.from("expenses").select("amount").eq("building_id", b.id).eq("off_balance", false).gte("date", `${month}-01`).lt("date", nextMonth),
       ]);
       for (const [label, res] of [["units", unitsRes], ["payments", paymentsRes], ["expenses", expensesRes]] as const) {
         if (res.error) throw new Error(`${label} query failed for ${b.name}: ${res.error.message}`);

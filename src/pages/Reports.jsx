@@ -776,7 +776,9 @@ export default function Reports() {
   const scope = { building_id: selectedBuilding?.id }
 
   const { data: payments, isLoading } = useCollection('payments', scope)
-  const { data: expenses } = useCollection('expenses', scope)
+  const { data: expensesAll } = useCollection('expenses', scope)
+  // Off-balance rows (a returned cheque) never enter a report.
+  const expenses = useMemo(() => (expensesAll || []).filter((e) => !e.off_balance), [expensesAll])
   const { data: issues } = useCollection('issues', scope)
   const { data: units } = useCollection('units', scope)
   const directory = useUnitDirectory(selectedBuilding?.id)

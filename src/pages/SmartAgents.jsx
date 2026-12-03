@@ -942,7 +942,7 @@ export default function SmartAgents() {
     const annualExpected = monthlyExpected * 12
 
     const currentYear = new Date().getFullYear()
-    const bExpenses = allExpenses.filter(e =>
+    const bExpenses = allExpenses.filter(e => !e.off_balance).filter(e =>
       e.buildingId === bId && e.date?.startsWith(String(currentYear))
     )
     const totalExpensesYTD = bExpenses.reduce((s, e) => s + (e.amount || 0), 0)

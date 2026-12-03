@@ -226,7 +226,7 @@ Deno.serve(async (req) => {
       if (budgets?.length) {
         const { data: exps } = await svc
           .from('expenses').select('category, amount, date')
-          .eq('building_id', b.id).gte('date', `${year}-01-01`)
+          .eq('building_id', b.id).eq('off_balance', false).gte('date', `${year}-01-01`)
         const spent = new Map<string, number>()
         for (const e of exps || []) {
           spent.set(e.category || '', (spent.get(e.category || '') || 0) + Number(e.amount || 0))

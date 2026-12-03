@@ -471,7 +471,7 @@ export default function BuildingAgent() {
 
     // Monthly expenses
     allExpenses
-      .filter((e) => e.buildingId === bId)
+      .filter((e) => e.buildingId === bId && !e.off_balance)
       .forEach((e) => {
         if (!e.date) return
         const key = new Date(e.date).toISOString().slice(0, 7)

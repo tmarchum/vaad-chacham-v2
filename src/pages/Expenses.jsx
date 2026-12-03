@@ -47,6 +47,7 @@ const EMPTY_FORM = {
   is_shared: false,
   shared_with: '',
   shared_percent: 50,
+  off_balance: false,
 }
 
 function Expenses() {
@@ -134,8 +135,9 @@ function Expenses() {
 
   // Summary
   const summary = useMemo(() => {
+    // Off-balance rows (a returned cheque) are listed but never summed.
     const periodExpenses = allExpenses.filter((exp) => {
-      if (!exp.date) return false
+      if (!exp.date || exp.off_balance) return false
       if (!exp.date.startsWith(datePrefix)) return false
       if (buildingFilter !== 'all' && exp.buildingId !== buildingFilter) return false
       return true
@@ -168,6 +170,7 @@ function Expenses() {
       is_shared: !!exp.is_shared,
       shared_with: exp.shared_with || lastSharedWith,
       shared_percent: exp.shared_percent ?? 50,
+      off_balance: !!exp.off_balance,
     })
     setFormOpen(true)
     setDetailExpense(null)
@@ -188,6 +191,7 @@ function Expenses() {
       ...form,
       amount: form.amount !== '' ? Number(form.amount) : null,
       // A cost is only "shared" if it says with whom and in what proportion.
+      off_balance: !!form.off_balance,
       is_shared: !!form.is_shared,
       shared_with: form.is_shared ? (form.shared_with?.trim() || DEFAULT_SHARED_WITH) : null,
       shared_percent: form.is_shared ? Number(form.shared_percent) || 50 : 50,
@@ -232,10 +236,10 @@ function Expenses() {
     setSelectedMonth(String(d.getMonth() + 1).padStart(2, '0'))
     setSelectedYear(String(d.getFullYear()))
   }
-  const periodRows = allExpenses.filter((e) => e.date?.startsWith(datePrefix))
+  const periodRows = allExpenses.filter((e) => e.date?.startsWith(datePrefix) && !e.off_balance)
   // Average over the 12 months before the selected month (months with data)
   const monthTotals = {}
-  allExpenses.forEach((e) => { if (e.date) monthTotals[e.date.slice(0, 7)] = (monthTotals[e.date.slice(0, 7)] || 0) + (Number(e.amount) || 0) })
+  allExpenses.forEach((e) => { if (e.date && !e.off_balance) monthTotals[e.date.slice(0, 7)] = (monthTotals[e.date.slice(0, 7)] || 0) + (Number(e.amount) || 0) })
   const prevKeys = Array.from({ length: 12 }, (_, i) => {
     const d = new Date(Number(selectedYear), monthIdx - 1 - i, 1)
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
@@ -374,6 +378,7 @@ function Expenses() {
                           <td className="whitespace-nowrap text-[12px] font-semibold num-tabular">{exp.date ? formatDate(exp.date) : '—'}</td>
                           <td className="min-w-[180px]">
                             <span className="text-[13px] font-semibold">{exp.description || '—'}</span>
+                            {exp.off_balance && <span className="ms-2 px-1.5 py-0.5 rounded-full border border-[var(--outline-variant)] bg-[var(--surface-secondary)] text-[10px] font-semibold text-[var(--text-secondary)]" title="רשומת בנק שאינה הוצאה בפועל. לא נכללת בסיכומים.">לא מאזני</span>}
                             {exp.notes && <span className="block text-[11px] text-[var(--text-muted)] line-clamp-1">{exp.notes}</span>}
                           </td>
                           <td className="whitespace-nowrap text-[12px]">{exp.vendor || <span className="text-[var(--text-muted)]">—</span>}</td>
@@ -391,7 +396,7 @@ function Expenses() {
                               <span className="px-2 py-0.5 rounded-full border border-[var(--primary)]/15 bg-[var(--surface-container)] text-[var(--primary-dark)] text-[11px] font-semibold">{cat?.icon} {cat?.label}</span>
                             )}
                           </td>
-                          <td className="whitespace-nowrap !text-left"><span className="text-[14px] font-bold num-tabular">{formatCurrency(exp.amount || 0)}</span></td>
+                          <td className="whitespace-nowrap !text-left"><span className={`text-[14px] font-bold num-tabular ${exp.off_balance ? 'line-through text-[var(--text-muted)]' : ''}`}>{formatCurrency(exp.amount || 0)}</span></td>
                           <td className="whitespace-nowrap text-[11px] text-[var(--text-secondary)]">
                             {isBank(exp) ? <span className="inline-flex items-center gap-1"><Landmark className="h-3.5 w-3.5 text-[var(--primary)]" />בנק</span> : 'ידני'}
                           </td>
@@ -425,7 +430,7 @@ function Expenses() {
               </div>
               <div className="px-4 py-3 bg-[var(--bg)] border-t border-[var(--border)] flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
                 <span>מציג {filtered.length} הוצאות</span>
-                <span>סך הכל המוצג: <strong className="text-[var(--primary)] num-tabular">{formatCurrency(filtered.reduce((a, e) => a + (Number(e.amount) || 0), 0))}</strong></span>
+                <span>סך הכל המוצג: <strong className="text-[var(--primary)] num-tabular">{formatCurrency(filtered.reduce((a, e) => a + (e.off_balance ? 0 : Number(e.amount) || 0), 0))}</strong></span>
               </div>
             </div>
           )}
@@ -625,6 +630,21 @@ function Expenses() {
               placeholder="בחר בניין"
               error={formErrors.buildingId}
             />
+            {/* Off-balance: a bank record that is not a real cost (a cheque the
+                bank returned). It stays in the list and out of every total. */}
+            <label className="flex items-start gap-2 cursor-pointer rounded-[var(--radius)] border border-[var(--border)] bg-[var(--bg)] p-3">
+              <input
+                type="checkbox"
+                checked={!!form.off_balance}
+                onChange={(e) => setForm((prev) => ({ ...prev, off_balance: e.target.checked }))}
+                className="mt-0.5 h-4 w-4 accent-[var(--primary)]"
+              />
+              <span>
+                <span className="block text-[13px] font-semibold text-[var(--text-primary)]">לא מאזני</span>
+                <span className="block text-[11px] text-[var(--text-muted)]">רשומת בנק שאינה הוצאה בפועל, למשל שיק שחזר. מוצגת ברשימה ולא נכללת בסיכומים.</span>
+              </span>
+            </label>
+
             {/* Shared cost — marked per expense so year-end settlement is a
                 figure, not a reconstruction. */}
             <div className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--bg)] p-3 space-y-3">

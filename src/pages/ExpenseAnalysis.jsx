@@ -65,7 +65,7 @@ export default function ExpenseAnalysis() {
 
     // Group expenses by month and category
     allExpenses
-      .filter(e => e.building_id === selectedBuilding.id && e.date?.startsWith(selectedYear))
+      .filter(e => e.building_id === selectedBuilding.id && e.date?.startsWith(selectedYear) && !e.off_balance)
       .forEach(e => {
         const m = e.date?.substring(0, 7)
         if (!m) return

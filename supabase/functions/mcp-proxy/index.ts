@@ -202,6 +202,7 @@ async function handleToolCall(name: string, args: Record<string, unknown>): Prom
         .from('expenses')
         .select('date, description, amount, category')
         .eq('building_id', args.building_id)
+        .eq('off_balance', false)
         .gte('date', `${year}-01-01`)
         .lte('date', `${year}-12-31`)
         .order('date')

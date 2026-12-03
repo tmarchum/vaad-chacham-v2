@@ -47,7 +47,7 @@ export default function Balance() {
 
       // Manual expenses (not from bank)
       const manualExpenses = allExpenses
-        .filter(exp => exp.building_id === selectedBuilding.id && exp.date?.startsWith(monthKey) && !exp.bank_transaction_id)
+        .filter(exp => exp.building_id === selectedBuilding.id && exp.date?.startsWith(monthKey) && !exp.bank_transaction_id && !exp.off_balance)
         .reduce((s, exp) => s + (Number(exp.amount) || 0), 0)
 
       const totalIncome = bankIncome
