@@ -71,6 +71,9 @@ async function sendRoutingNotification(
   }
 }
 
+// "מחזיר שמן", "המחזיר שמן", "מחזיר השמן", "מחזיר דלת", "בולם דלת".
+const DOOR_CLOSER = /מחזיר\s+ה?שמן|מחזיר\s+ה?דלת|בולם\s+ה?דלת/
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
   try {
@@ -128,7 +131,7 @@ ${categories.map((c) => `- ${c}`).join('\n')}
 
 החזר אך ורק JSON תקין (ללא טקסט נוסף, ללא backticks):
 { "category": "<אחת מהקטגוריות בדיוק כפי שמופיעה ברשימה>", "search_terms": "2-4 מילות חיפוש לבעל המקצוע", "cost_min": <מספר>, "cost_max": <מספר>, "reason": "משפט קצר" }
-דוגמאות: "מזגן מטפטף"→מיזוג אוויר; "ג'וקים"→הדברה; "מחזיר שמן בדלת"→מנעולן; "שמשה שבורה"→זגגות; "חלון בחדר המדרגות לא נסגר" או "דלת הכניסה לבניין ירדה מהציר"→אלומיניום, דלתות וחלונות; "צביעת חדר מדרגות"→צבע ושיפוצים; "המעלית תקועה"→מעליות.`
+דוגמאות: "מזגן מטפטף"→מיזוג אוויר; "ג'וקים"→הדברה; "מחזיר שמן בדלת" (גם כשהדלת לא נסגרת בגללו)→מנעולן;"שמשה שבורה"→זגגות; "חלון בחדר המדרגות לא נסגר" או "דלת הכניסה לבניין ירדה מהציר"→אלומיניום, דלתות וחלונות; "צביעת חדר מדרגות"→צבע ושיפוצים; "המעלית תקועה"→מעליות.`
 
     const msg = await anthropic.messages.create({
       model, max_tokens: 400,
@@ -145,6 +148,12 @@ ${categories.map((c) => `- ${c}`).join('\n')}
     // Only accept a category that exists in the pool.
     if (category && !categories.includes(category)) {
       category = categories.find((c) => c.includes(category) || category.includes(c)) || ''
+    }
+    // A door closer is a locksmith's job. Left to the model it lands on
+    // "אלומיניום, דלתות וחלונות" whenever the text also says the door does not
+    // close, because that trade has "דלתות" in its name.
+    if (DOOR_CLOSER.test(`${issue.title || ''} ${issue.description || ''}`) && categories.includes('מנעולן')) {
+      category = 'מנעולן'
     }
     const searchTerms = typeof parsed.search_terms === 'string' ? parsed.search_terms : ''
     const min = Number(parsed.cost_min)
