@@ -147,9 +147,12 @@ function missingInfo(b) {
   return out
 }
 
+// A dormant building keeps its data and takes part in nothing that sends.
+const isDormant = (b) => (b?.is_active ?? b?.isActive) === false
+
 // ── Component ─────────────────────────────────────────────────────────────────
 function Buildings() {
-  const { data: buildings, create, update, remove, isSaving, isLoading } = useCollection('buildings')
+  const { data: buildings, create, update, remove, isSaving, isLoading, refresh: reloadList } = useCollection('buildings')
   const { refreshBuildings, selectedBuilding: activeBuilding, setSelectedBuilding } = useBuildingContext()
   const { data: allUnits } = useCollection('units')
   // Only the system admin creates a building (enforced in the database too).
@@ -285,6 +288,17 @@ function Buildings() {
     await refreshBuildings()
     setPhotoBusy(false)
     toast('התמונה הוסרה')
+  }
+
+  // Its own switch, saved at once: it is not part of the building's details.
+  const toggleActive = async (b) => {
+    const dormant = isDormant(b)
+    if (!dormant && !window.confirm(`לסמן את "${b.name}" כלא פעיל?
+לא יישלחו ממנו ואליו הודעות, תזכורות, סיכומים וחשבונות. הנתונים נשמרים, ואפשר להחזיר בכל רגע.`)) return
+    const { error } = await supabase.from('buildings').update({ is_active: dormant }).eq('id', b.id)
+    if (error) { toastError('העדכון נכשל'); return }
+    await Promise.all([reloadList(), refreshBuildings()])
+    toast(dormant ? 'הבניין חזר לפעילות' : 'הבניין סומן כלא פעיל')
   }
 
   const handleSubmit = async e => {
@@ -469,6 +483,7 @@ function Buildings() {
                                 <span className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--text-primary)]">
                                   <span className="truncate">{b.name}</span>
                                   {activeBuilding?.id === b.id && <Badge variant="info">פעיל</Badge>}
+                                  {isDormant(b) && <Badge variant="neutral">לא פעיל</Badge>}
                                 </span>
                                 <span className="block text-[11px] text-[var(--text-muted)] truncate">{[b.alias, buildAddress(b)].filter(Boolean).join(' • ') || '—'}</span>
                               </div>
@@ -518,6 +533,7 @@ function Buildings() {
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-[14px] font-semibold text-[var(--text-primary)]">{b.name}</span>
                           {activeBuilding?.id === b.id && <Badge variant="info">פעיל</Badge>}
+                                  {isDormant(b) && <Badge variant="neutral">לא פעיל</Badge>}
                         </div>
                         <p className="text-[11px] text-[var(--text-muted)]">{[b.alias, buildAddress(b)].filter(Boolean).join(' • ') || '—'}</p>
                       </div>
@@ -703,6 +719,27 @@ function Buildings() {
                 </div>
               )}
             </div>
+
+            {/* Dormant switch: system admin only (the database checks the same) */}
+            {editingId && isAdmin && (() => {
+              const cur = buildings.find((x) => x.id === editingId)
+              const dormant = isDormant(cur)
+              return (
+                <div className="flex items-center justify-between gap-3 rounded-[var(--radius)] border border-[var(--outline-variant)] p-3">
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-semibold text-[var(--text-primary)]">{dormant ? 'הבניין לא פעיל' : 'הבניין פעיל'}</h4>
+                    <p className="text-[12px] text-[var(--text-muted)]">
+                      {dormant
+                        ? 'לא נשלחות הודעות, תזכורות, סיכומים וחשבונות. הנתונים שמורים.'
+                        : 'בניין לא פעיל נשאר במערכת עם כל הנתונים, ולא שולח או מקבל דבר.'}
+                    </p>
+                  </div>
+                  <Button type="button" variant="outline" onClick={() => cur && toggleActive(cur)}>
+                    {dormant ? 'החזר לפעילות' : 'סמן כלא פעיל'}
+                  </Button>
+                </div>
+              )
+            })()}
 
             {/* Join link: committee and admins only (the server checks the same) */}
             {editingId && (isAdmin || isCommittee) && (

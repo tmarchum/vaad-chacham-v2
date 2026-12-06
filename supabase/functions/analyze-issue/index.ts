@@ -6,7 +6,7 @@
 // ("מזגן" ⊃ "גן", "שמשה" ⊃ "שמש"); the agent disambiguates by context.
 
 import Anthropic from 'npm:@anthropic-ai/sdk'
-import { corsHeaders, json, serviceClient, identifyCaller, isPrivileged, timingSafeEqual } from '../_shared/mod.ts'
+import { corsHeaders, json, serviceClient, identifyCaller, isPrivileged, timingSafeEqual, buildingInactive } from '../_shared/mod.ts'
 
 // Routing notification — when the building has an issue_routing_rules row for
 // this category with a notify_email, alert that address about the new report.
@@ -105,6 +105,7 @@ Deno.serve(async (req: Request) => {
     const { data: issue } = await svc.from('issues')
       .select('id, building_id, unit_id, title, description, category').eq('id', issueId).maybeSingle()
     if (!issue) return json({ error: 'issue_not_found' }, 404)
+    if (await buildingInactive(svc, issue.building_id)) return json({ ok: true, skipped: 'building_inactive' })
 
     // Category routing email — runs even when AI analysis is unavailable.
     await sendRoutingNotification(svc, issue)

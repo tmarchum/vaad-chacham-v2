@@ -30,7 +30,7 @@
 //  - resident_payment_reminder additionally needs confirmManual=true (explicit click).
 
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2'
-import { corsHeaders, json, serviceClient, timingSafeEqual } from '../_shared/mod.ts'
+import { corsHeaders, json, serviceClient, timingSafeEqual, buildingInactive, inactiveBuildingIds } from '../_shared/mod.ts'
 import {
   awardQuote, closeQuotes, committeeChoice, handleBestQuoteButton, handleCommitteeAnswer, handleOfferButton, handleOfferText, takeIssue,
   pickBest, sendJobOffers, sweepQuotes, routeNewIssue, vaad1Decide, handleVaad1Button, handleReminderButton, handleVisitButton, jobScheduled, taskAction, handleTaskButton, type JobCtx,
@@ -796,6 +796,7 @@ Deno.serve(async (req: Request) => {
       if (body.issueId) q = q.eq('id', body.issueId)
       else if (body.buildingId) q = q.eq('building_id', body.buildingId)
       else return json({ ok: false, error: 'issue_or_building_required' }, 400)
+      q = q.not('building_id', 'in', `(${['00000000-0000-0000-0000-000000000000', ...(await inactiveBuildingIds(svc))].join(',')})`)
       const { data: issues } = await q.limit(30)
       if (!issues?.length) return json({ ok: true, sent: 0, issues: 0 })
       const mine = isAdmin ? null : await callerBuildings(svc, uid)
@@ -889,6 +890,7 @@ Deno.serve(async (req: Request) => {
       const { data: iss } = await svc.from('issues').select('building_id').eq('id', issueId).maybeSingle()
       if (!iss) return json({ ok: false, error: 'not_found' }, 404)
       if (!isAdmin && !(await callerBuildings(svc, uid)).has(iss.building_id)) return json({ error: 'forbidden' }, 403)
+      if (await buildingInactive(svc, iss.building_id)) return json({ ok: false, error: 'building_inactive' })
       if (action === 'quote-award') return json(await awardQuote(ctx, String(body.quoteId), uid))
       if (action === 'quote-close') return json(await closeQuotes(ctx, issueId, uid))
       if (action === 'job-scheduled') return json(await jobScheduled(ctx, issueId, uid))
@@ -920,6 +922,7 @@ Deno.serve(async (req: Request) => {
       if (!integ?.enabled || !integ.phone_number_id || !token) return json({ ok: false, error: 'integration_disabled' })
       const { data: poll } = await svc.from('polls').select('*').eq('id', body.pollId).maybeSingle()
       if (!poll) return json({ ok: false, error: 'poll_not_found' }, 404)
+      if (await buildingInactive(svc, poll.building_id)) return json({ ok: false, error: 'building_inactive' })
       if (!isAdmin && !(await callerBuildings(svc, uid)).has(poll.building_id)) return json({ error: 'forbidden' }, 403)
       if (poll.status !== 'open' || (poll.closes_at && new Date(poll.closes_at) <= new Date())) return json({ ok: false, error: 'poll_closed' })
       const opts = (poll.options || []) as string[]
@@ -995,6 +998,11 @@ Deno.serve(async (req: Request) => {
         buildingId = r.building_id; unitId = r.unit_id
       } else {
         return json({ ok: false, error: 'audience_required' }, 400)
+      }
+
+      if (await buildingInactive(svc, buildingId)) {
+        await log(svc, { recipient: to, audience, status: 'blocked', subject: 'נחסם: הבניין מסומן כלא פעיל', body: '', sent_by: uid, building_id: buildingId, error_message: 'building_inactive' })
+        return json({ ok: false, error: 'building_inactive' })
       }
 
       let payload: Record<string, unknown>, subject: string, rendered: string, templateKey: string | null = null

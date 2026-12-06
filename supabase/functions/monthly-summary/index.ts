@@ -43,7 +43,7 @@ Deno.serve(async (req) => {
     const recipients = (admins || []).map((a) => a.email).filter(Boolean) as string[];
     if (recipients.length === 0) return json({ error: "no admin recipients" }, 200);
 
-    let buildingsQ = sb.from("buildings").select("id, name");
+    let buildingsQ = sb.from("buildings").select("id, name").neq("is_active", false);
     if (onlyBuilding) buildingsQ = buildingsQ.eq("id", onlyBuilding);
     const { data: buildings, error: buildingsErr } = await buildingsQ;
     if (buildingsErr) throw new Error(`buildings query failed: ${buildingsErr.message}`);

@@ -25,6 +25,7 @@ import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { rankVendorsForIssue, QUOTE_FANOUT, vendorGreeting } from '../_shared/vendorMatch.js'
 import { decideHandling, isDiagnosis, isUrgent, routeFor } from '../_shared/handling.js'
 import { taskIssueCategory, taskLeadDays } from '../_shared/tradeGroups.js'
+import { buildingInactive, inactiveBuildingIds } from '../_shared/mod.ts'
 
 const APP = 'https://app.vaad1.co.il'
 const OPEN_STAGES = ['offered', 'awaiting_amount', 'visit_requested', 'awaiting_date']
@@ -40,6 +41,16 @@ export type JobCtx = {
   toE164: (phone: string) => string | null
   cleanParam: (v: unknown) => string
   render: (body: string, vars: string[]) => string
+  dormant?: string
+}
+
+// Dormant buildings (buildings.is_active = false) as a PostgREST "not in" list,
+// loaded once per run. The nil id keeps the list valid when there are none.
+async function dormantList(ctx: JobCtx) {
+  if (!ctx.dormant) {
+    ctx.dormant = `(${['00000000-0000-0000-0000-000000000000', ...(await inactiveBuildingIds(ctx.svc))].join(',')})`
+  }
+  return ctx.dormant
 }
 
 const nis = (n: unknown) => `₪${Number(n || 0).toLocaleString('he-IL', { maximumFractionDigits: 2 })}`
@@ -788,7 +799,11 @@ export async function handleBestQuoteButton(ctx: JobCtx, from: string, payload: 
 export async function sweepQuotes(ctx: JobCtx) {
   const { data } = await ctx.svc.from('quotes').select('issue_id')
     .in('stage', BEFORE_AMOUNT).lte('deadline', new Date().toISOString()).not('issue_id', 'is', null).limit(200)
-  const ids = [...new Set((data || []).map((x) => x.issue_id as string))]
+  const all = [...new Set((data || []).map((x) => x.issue_id as string))]
+  const { data: liveIssues } = all.length
+    ? await ctx.svc.from('issues').select('id').in('id', all).not('building_id', 'in', await dormantList(ctx))
+    : { data: [] as { id: string }[] }
+  const ids = (liveIssues || []).map((x) => String(x.id))
   const out: Record<string, unknown>[] = []
   for (const id of ids) out.push({ issueId: id, ...(await pickBest(ctx, id, true)) })
   const alerted = await alertUnansweredQuestions(ctx)
@@ -811,7 +826,7 @@ const COORDINATE_REMIND_HOURS = 24
 async function remindCoordination(ctx: JobCtx) {
   const cutoff = new Date(Date.now() - COORDINATE_REMIND_HOURS * 3600 * 1000).toISOString()
   const { data: rows } = await ctx.svc.from('issues')
-    .select('id, title, ticket_no, building_id, vendor_id, vendor_name, estimated_cost, coordination_reminded_at')
+    .select('id, title, ticket_no, building_id, vendor_id, vendor_name, estimated_cost, coordination_reminded_at').not('building_id', 'in', await dormantList(ctx))
     .eq('handler', 'management').eq('handler_kind', 'vendor').eq('stage', 'awaiting_assignment')
     .is('scheduled_date', null).not('vendor_id', 'is', null).not('status', 'in', `(${DONE.join(',')})`)
     .or(`coordination_reminded_at.is.null,coordination_reminded_at.lte.${cutoff}`).limit(30)
@@ -900,7 +915,12 @@ async function remindVendors(ctx: JobCtx) {
     .lte('interested_at', new Date(now - AMOUNT_REMIND_HOURS * 3600 * 1000).toISOString())
     .gt('deadline', new Date(now + 3600 * 1000).toISOString()).limit(50)
   let sent = 0
+  const { data: liveQ } = (rows || []).length
+    ? await ctx.svc.from('issues').select('id').in('id', (rows || []).map((q) => q.issue_id)).not('building_id', 'in', await dormantList(ctx))
+    : { data: [] as { id: string }[] }
+  const liveSet = new Set((liveQ || []).map((x) => String(x.id)))
   for (const q of rows || []) {
+    if (!liveSet.has(String(q.issue_id))) continue
     // Claim first, so two sweeps cannot both send.
     const { data: mine } = await ctx.svc.from('quotes').update({ amount_reminded_at: new Date().toISOString() })
       .eq('id', q.id).is('amount_reminded_at', null).select('id').maybeSingle()
@@ -1099,6 +1119,7 @@ export async function routeNewIssue(ctx: JobCtx, issueId: string) {
   if (!claimed) return { ok: true, state: 'already' }
   const iss = claimed
   if (DONE.includes(iss.status)) return { ok: true, state: 'closed' }
+  if (await buildingInactive(ctx.svc, iss.building_id)) return { ok: true, state: 'building_inactive' }
   const { data: rule } = iss.category ? await ctx.svc.from('issue_routing_rules').select('route, vendor_name, notify_email, active')
     .eq('building_id', iss.building_id).eq('category', iss.category).maybeSingle() : { data: null }
   const { data: b } = await ctx.svc.from('buildings').select('name, street, house_number, city, handling_mode').eq('id', iss.building_id).maybeSingle()
@@ -1220,6 +1241,7 @@ async function askVaad1(ctx: JobCtx, iss: Record<string, any>, why: 'route' | 'c
 export async function vaad1Decide(ctx: JobCtx, issueId: string, mode: 'handyman' | 'quotes', by: 'admin' | 'timeout') {
   const { data: iss } = await ctx.svc.from('issues').select(ISSUE_COLS).eq('id', issueId).maybeSingle()
   if (!iss) return { ok: false, text: 'התקלה לא נמצאה.' }
+  if (await buildingInactive(ctx.svc, iss.building_id)) return { ok: false, text: 'הבניין מסומן כלא פעיל.' }
   if (iss.stage !== 'awaiting_vaad1') return { ok: false, text: `כבר הוחלט על "${iss.title}".` }
   // Claim it so a button and the timeout cannot both act.
   const { data: mine } = await ctx.svc.from('issues').update({ handler: null, handler_kind: null, stage: null })
@@ -1306,14 +1328,14 @@ async function autoTakeIssues(ctx: JobCtx) {
   const out: Record<string, unknown>[] = []
 
   // 1. Not routed yet (the trigger failed): route now. New ones only.
-  const { data: missed } = await ctx.svc.from('issues').select('id').is('routed_at', null).not('status', 'in', open)
+  const { data: missed } = await ctx.svc.from('issues').select('id').not('building_id', 'in', await dormantList(ctx)).is('routed_at', null).not('status', 'in', open)
     .lte('created_at', new Date(now - ROUTE_GRACE_MIN * 60000).toISOString())
     .gte('created_at', new Date(now - 86400000).toISOString()).limit(20)
   for (const i of missed || []) out.push({ issueId: i.id, reason: 'route', ...(await routeNewIssue(ctx, i.id)) })
 
   // 2. The committee did not decide: an emergency after an hour, "דחוף" after four.
   for (const [prio, wait] of [['urgent', URGENT_WAIT_MIN], ['high', HIGH_WAIT_MIN]] as const) {
-    const { data: rows } = await ctx.svc.from('issues').select('id')
+    const { data: rows } = await ctx.svc.from('issues').select('id').not('building_id', 'in', await dormantList(ctx))
       .is('handler', null).is('auto_taken_at', null).eq('priority', prio).not('status', 'in', open)
       .lte('created_at', new Date(now - wait * 60000).toISOString())
       .gte('created_at', new Date(now - 86400000).toISOString()).limit(20)   // an old forgotten one is not urgent now
@@ -1331,7 +1353,7 @@ async function autoTakeIssues(ctx: JobCtx) {
   }
 
   // 3. ועד1 did not decide a דחוף/חירום within 30 minutes: the suggestion goes out.
-  const { data: waiting } = await ctx.svc.from('issues').select('id, vaad1_suggestion').eq('stage', 'awaiting_vaad1')
+  const { data: waiting } = await ctx.svc.from('issues').select('id, vaad1_suggestion').not('building_id', 'in', await dormantList(ctx)).eq('stage', 'awaiting_vaad1')
     .in('priority', ['urgent', 'high']).lte('vaad1_asked_at', new Date(now - VAAD1_DECIDE_MIN * 60000).toISOString()).limit(20)
   for (const i of waiting || []) {
     const mode = i.vaad1_suggestion === 'quotes' ? 'quotes' : 'handyman'
@@ -1343,7 +1365,7 @@ async function autoTakeIssues(ctx: JobCtx) {
 /** The resident who reported it hears on WhatsApp when it closes (once per closing). */
 async function notifyClosed(ctx: JobCtx) {
   if (!ctx.ready) return 0
-  const { data: rows } = await ctx.svc.from('issues').select('id, title, ticket_no, status, unit_id, building_id, closed_notified_at, reopened_at, close_reason')
+  const { data: rows } = await ctx.svc.from('issues').select('id, title, ticket_no, status, unit_id, building_id, closed_notified_at, reopened_at, close_reason').not('building_id', 'in', await dormantList(ctx))
     .in('status', DONE).gte('updated_at', new Date(Date.now() - 2 * 86400000).toISOString()).limit(50)
   const due = (rows || []).filter((i) => !i.closed_notified_at || (i.reopened_at && new Date(i.reopened_at) > new Date(i.closed_notified_at)))
   const { data: t } = await ctx.svc.from('message_templates').select('*').eq('key', 'resident_issue_update').maybeSingle()
@@ -1373,7 +1395,7 @@ async function notifyClosed(ctx: JobCtx) {
 /** An issue the committee took on (or passed to its contractor), open a week: "טופל?" */
 async function remindCommittee(ctx: JobCtx) {
   const cutoff = new Date(Date.now() - REMIND_DAYS * 86400000).toISOString()
-  const { data: rows } = await ctx.svc.from('issues').select(ISSUE_COLS + ', handled_at, committee_reminded_at')
+  const { data: rows } = await ctx.svc.from('issues').select(ISSUE_COLS + ', handled_at, committee_reminded_at').not('building_id', 'in', await dormantList(ctx))
     .or('handler.eq.committee,handler_kind.eq.contractor').not('status', 'in', `(${DONE.join(',')})`)
     .lte('handled_at', cutoff).or(`committee_reminded_at.is.null,committee_reminded_at.lte.${cutoff}`).limit(30)
   let sent = 0
@@ -1433,7 +1455,7 @@ async function remindTasks(ctx: JobCtx) {
   if (hour < 9 || hour >= 19 || dow === 6 || (dow === 5 && hour >= 13)) return 0
   const today = ilToday()
   const horizon = new Date(Date.parse(today + 'T00:00:00Z') + 120 * 86400000).toISOString().slice(0, 10)
-  const { data: rows } = await ctx.svc.from('recurring_tasks').select(TASK_COLS)
+  const { data: rows } = await ctx.svc.from('recurring_tasks').select(TASK_COLS).not('building_id', 'in', await dormantList(ctx))
     .not('next_due_date', 'is', null).is('issue_id', null).lte('next_due_date', horizon)
     .or('reminded_at.is.null,overdue_reminded_at.is.null').order('next_due_date').limit(60)
   let sent = 0
@@ -1491,6 +1513,7 @@ async function remindTasks(ctx: JobCtx) {
 export async function taskAction(ctx: JobCtx, taskId: string, mode: string, fromPhone: string | null): Promise<{ ok: boolean; text: string }> {
   const { data: t } = await ctx.svc.from('recurring_tasks').select(TASK_COLS).eq('id', taskId).maybeSingle()
   if (!t) return { ok: false, text: 'המשימה לא נמצאה.' }
+  if (await buildingInactive(ctx.svc, t.building_id)) return { ok: false, text: 'הבניין מסומן כלא פעיל.' }
   if (fromPhone !== null && !(await isCommitteePhone(ctx.svc, t.building_id, fromPhone))) {
     return { ok: false, text: 'הפעולה שמורה לחברי ועד הבניין, והמספר הזה לא רשום כחבר ועד.' }
   }

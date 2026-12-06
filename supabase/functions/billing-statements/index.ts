@@ -105,7 +105,7 @@ Deno.serve(async (req) => {
 
     const period: string = /^\d{4}-\d{2}$/.test(String(body.period || '')) ? body.period : prevPeriod()
 
-    let q = svc.from('buildings').select('id, name, treasurer_resident_id, billing_email, statement_cc_committee, statement_auto_send')
+    let q = svc.from('buildings').select('id, name, treasurer_resident_id, billing_email, statement_cc_committee, statement_auto_send').neq('is_active', false)
     if (isCron) q = q.eq('statement_auto_send', true)          // the switch
     else if (body.buildingId) q = q.eq('id', body.buildingId)  // admin: one building, by hand
     else return json({ error: 'building_required' }, 400)

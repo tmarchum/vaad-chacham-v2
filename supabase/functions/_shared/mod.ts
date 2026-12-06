@@ -72,3 +72,18 @@ export function timingSafeEqual(a: string, b: string): boolean {
   }
   return diff === 0
 }
+
+// A dormant building (buildings.is_active = false) sends nothing, is reminded
+// of nothing and appears in no digest. Every function that writes to people
+// asks here first. A failed lookup counts as active: a hiccup must not silence
+// a live building.
+export async function inactiveBuildingIds(svc: SupabaseClient): Promise<string[]> {
+  const { data } = await svc.from('buildings').select('id').eq('is_active', false)
+  return (data || []).map((b) => String(b.id))
+}
+
+export async function buildingInactive(svc: SupabaseClient, buildingId: unknown): Promise<boolean> {
+  if (!buildingId) return false
+  const { data } = await svc.from('buildings').select('is_active').eq('id', String(buildingId)).maybeSingle()
+  return data?.is_active === false
+}

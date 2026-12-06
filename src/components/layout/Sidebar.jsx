@@ -218,7 +218,7 @@ function Sidebar({ open, onClose, pulse = {} }) {
               onChange={(e) => setSelectedBuilding(e.target.value)}
               className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
             >
-              {buildings.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+              {buildings.map((b) => <option key={b.id} value={b.id}>{b.name}{(b.is_active ?? b.isActive) === false ? ' (לא פעיל)' : ''}</option>)}
             </select>
           </div>
 

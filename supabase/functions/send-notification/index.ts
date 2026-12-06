@@ -12,7 +12,7 @@
 // collection_notifications_enabled toggle. Fail CLOSED — missing buildingId,
 // a lookup error, or a null/disabled value all block.
 
-import { corsHeaders, json, serviceClient, identifyCaller, isPrivileged } from '../_shared/mod.ts'
+import { corsHeaders, json, serviceClient, identifyCaller, isPrivileged, buildingInactive } from '../_shared/mod.ts'
 import { sendPushToUser, sendPushToUsers } from '../_shared/push.ts'
 
 const GMAIL_USER = Deno.env.get('GMAIL_USER') || ''
@@ -524,6 +524,22 @@ Deno.serve(async (req) => {
 
     const caller = await identifyCaller(req, supabase)
     if (!caller) return json({ error: 'unauthorized' }, 401)
+
+    // A dormant building sends nothing, whoever asked and on whatever channel.
+    {
+      let bid: unknown = body.buildingId || null
+      const byId = async (table: string, id: unknown) => {
+        const { data } = await supabase.from(table).select('building_id').eq('id', String(id)).maybeSingle()
+        return data?.building_id || null
+      }
+      if (body.issueId) bid = (await byId('issues', body.issueId)) || bid
+      else if (body.announcementId) bid = (await byId('announcements', body.announcementId)) || bid
+      else if (body.pollId) bid = (await byId('polls', body.pollId)) || bid
+      else if (body.bookingId) bid = (await byId('bookings', body.bookingId)) || bid
+      if (await buildingInactive(supabase, bid)) {
+        return json({ success: true, skipped: true, reason: 'building_inactive' })
+      }
+    }
 
     // ── Template: issue_status — committee/admin closes the loop with the
     // reporting resident. Email + push, both derived server-side. ──

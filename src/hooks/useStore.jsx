@@ -193,7 +193,8 @@ export function BuildingProvider({ children }) {
 
   useEffect(() => {
     if (!isLoading && buildings.length > 0 && !selectedBuildingId) {
-      setSelectedBuildingId(buildings[0].id)
+      // Land on a live building; a dormant one is opened only on purpose.
+      setSelectedBuildingId((buildings.find((b) => (b.is_active ?? b.isActive) !== false) || buildings[0]).id)
     }
   }, [buildings, isLoading, selectedBuildingId])
 

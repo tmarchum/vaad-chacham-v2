@@ -70,7 +70,7 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}))
     const dryRun = body.dryRun === true
 
-    const { data: buildings } = await svc.from('buildings').select('id, name')
+    const { data: buildings } = await svc.from('buildings').select('id, name').neq('is_active', false)
     const out: Array<Record<string, unknown>> = []
 
     for (const b of buildings || []) {
