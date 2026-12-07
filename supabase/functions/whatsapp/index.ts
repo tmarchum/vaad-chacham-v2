@@ -30,7 +30,7 @@
 //  - resident_payment_reminder additionally needs confirmManual=true (explicit click).
 
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2'
-import { corsHeaders, json, serviceClient, timingSafeEqual, buildingInactive, inactiveBuildingIds } from '../_shared/mod.ts'
+import { corsHeaders, json, serviceClient, timingSafeEqual, buildingInactive, inactiveBuildingIds, primaryPerUnit } from '../_shared/mod.ts'
 import {
   awardQuote, closeQuotes, committeeChoice, handleBestQuoteButton, handleCommitteeAnswer, handleOfferButton, handleOfferText, takeIssue,
   pickBest, sendJobOffers, sweepQuotes, routeNewIssue, vaad1Decide, handleVaad1Button, handleReminderButton, handleVisitButton, jobScheduled, taskAction, handleTaskButton, type JobCtx,
@@ -810,9 +810,9 @@ Deno.serve(async (req: Request) => {
         let phones = phonesByBuilding.get(iss.building_id)
         if (!phones) {
           const { data: rows } = await svc.from('unit_residents')
-            .select('phone, units!inner(building_id, board_member)')
+            .select('phone, unit_id, is_primary, units!inner(building_id, board_member)')
             .eq('units.building_id', iss.building_id).eq('units.board_member', true).eq('archived', false)
-          phones = [...new Set((rows || []).map((r) => toE164(String(r.phone || ''))).filter((x): x is string => !!x && /^9725\d{8}$/.test(x)))]
+          phones = [...new Set(primaryPerUnit(rows).map((r) => toE164(String(r.phone || ''))).filter((x): x is string => !!x && /^9725\d{8}$/.test(x)))]
           // Admin can try it on one number first.
           if (isAdmin && body.onlyPhone) { const one = toE164(String(body.onlyPhone)); phones = one ? [one] : [] }
           phonesByBuilding.set(iss.building_id, phones)

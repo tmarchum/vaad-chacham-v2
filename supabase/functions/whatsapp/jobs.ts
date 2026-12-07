@@ -25,7 +25,7 @@ import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { rankVendorsForIssue, QUOTE_FANOUT, vendorGreeting } from '../_shared/vendorMatch.js'
 import { decideHandling, isDiagnosis, isUrgent, routeFor } from '../_shared/handling.js'
 import { taskIssueCategory, taskLeadDays } from '../_shared/tradeGroups.js'
-import { buildingInactive, inactiveBuildingIds } from '../_shared/mod.ts'
+import { buildingInactive, inactiveBuildingIds, primaryPerUnit } from '../_shared/mod.ts'
 
 const APP = 'https://app.vaad1.co.il'
 const OPEN_STAGES = ['offered', 'awaiting_amount', 'visit_requested', 'awaiting_date']
@@ -149,9 +149,9 @@ async function committeePhones(ctx: JobCtx, iss: Record<string, any>) {
     if (one && /^9725\d{8}$/.test(one)) return [one]
   }
   const { data: rows } = await ctx.svc.from('unit_residents')
-    .select('phone, units!inner(building_id, board_member)')
+    .select('phone, unit_id, is_primary, units!inner(building_id, board_member)')
     .eq('units.building_id', iss.building_id).eq('units.board_member', true).eq('archived', false)
-  return [...new Set((rows || []).map((r) => ctx.toE164(String(r.phone || ''))).filter((x): x is string => !!x && /^9725\d{8}$/.test(x)))]
+  return [...new Set(primaryPerUnit(rows).map((r) => ctx.toE164(String(r.phone || ''))).filter((x): x is string => !!x && /^9725\d{8}$/.test(x)))]
 }
 
 /** Other open issues in the building — for "while he is here". */

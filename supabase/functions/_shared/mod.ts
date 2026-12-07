@@ -87,3 +87,16 @@ export async function buildingInactive(svc: SupabaseClient, buildingId: unknown)
   const { data } = await svc.from('buildings').select('is_active').eq('id', String(buildingId)).maybeSingle()
   return data?.is_active === false
 }
+
+/**
+ * Committee messages go to one person per committee unit: the primary resident.
+ * A unit is what is marked as committee, and it usually lists a couple; without
+ * this both of them got every committee message. A unit with no primary resident
+ * keeps all its residents, so a committee unit is never left with nobody.
+ * Rows must carry unit_id and is_primary.
+ */
+export function primaryPerUnit<T extends { unit_id?: unknown; is_primary?: unknown }>(rows: T[] | null | undefined): T[] {
+  const all = rows || []
+  const withPrimary = new Set(all.filter((r) => r.is_primary === true).map((r) => String(r.unit_id)))
+  return all.filter((r) => r.is_primary === true || !withPrimary.has(String(r.unit_id)))
+}
