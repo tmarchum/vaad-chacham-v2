@@ -396,6 +396,7 @@ const IssueCard = React.memo(function IssueCard({
         <div className="flex items-center justify-between mb-2">
           <div className="flex items-center gap-2">
             <Badge variant={priority.variant}>{priority.label}</Badge>
+            {['urgent', 'high'].includes(iss.priority) && !iss.handler && !isDone(iss.status) && <span className="px-1.5 py-0.5 rounded bg-[var(--danger)] text-white text-[11px] font-bold">דחוף · ממתין להחלטת הוועד</span>}
             {iss.category && <span className="text-[11px] px-2 py-0.5 rounded-md bg-slate-100 text-slate-600">{iss.category}</span>}
           </div>
           <Badge variant={status.variant}>{status.label}</Badge>
@@ -490,8 +491,9 @@ const IssueRow = React.memo(function IssueRow({ iss, unit, onOpen, onAction, svc
         <span className="text-[14px] font-bold text-[var(--primary)] num-tabular">#{iss.ticket_no || '—'}</span>
       </td>
       <td className="min-w-[200px]">
-        <p className="text-[14px] font-semibold leading-snug text-[var(--text-primary)]">{iss.title}</p>
+        <p className={`text-[14px] leading-snug ${urgent && !done && !iss.handler ? 'font-extrabold text-[var(--danger)]' : 'font-semibold text-[var(--text-primary)]'}`}>{iss.title}</p>
         <div className="flex items-center gap-1.5 mt-1">
+          {urgent && !done && !iss.handler && <span className="px-1.5 py-0.5 rounded bg-[var(--danger)] text-white text-[11px] font-bold">דחוף · ממתין להחלטת הוועד</span>}
           {iss.category && <span className="px-1.5 py-0.5 rounded border border-[var(--primary)]/20 bg-[var(--surface-secondary)] text-[var(--primary-dark)] text-[11px]">{iss.category}</span>}
           {iss.photo_url && <span className="text-[11px] text-[var(--text-muted)]">📷</span>}
         </div>
@@ -579,7 +581,7 @@ function Vaad1Decisions() {
             </p>
             <p className="text-[12px] text-[var(--text-secondary)]">
               {r.buildings?.name || ''}{r.category ? ` · ${r.category}` : ''} · המלצה: {SUGGEST_HE[r.vaad1_suggestion] || '—'}
-              {['urgent', 'high'].includes(r.priority) ? ' · יוצא לפי ההמלצה אחרי 30 דקות' : ''}
+              {['urgent', 'high'].includes(r.priority) ? ' · הדייר סימן כדחוף, ממתין להחלטה שלך' : ''}
             </p>
           </div>
           <div className="flex gap-2 shrink-0">

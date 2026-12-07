@@ -1026,9 +1026,8 @@ async function notifyCommittee(ctx: JobCtx, iss: Record<string, any>, text: stri
   return sent
 }
 
-const URGENT_WAIT_MIN = 60        // an emergency the committee did not decide on → ועד1
-const HIGH_WAIT_MIN = 240         // "דחוף" the committee did not decide on → ועד1
-const VAAD1_DECIDE_MIN = 30       // דחוף/חירום ועד1 did not decide on → the suggestion goes out
+const URGENT_WAIT_MIN = 60        // an emergency the committee did not decide on → one reminder
+const HIGH_WAIT_MIN = 240         // "דחוף" the committee did not decide on → one reminder
 const REMIND_DAYS = 7             // an issue the committee took on, still open
 const ROUTE_GRACE_MIN = 3         // the trigger is the fast path; the scheduler catches what it missed
 
@@ -1150,8 +1149,8 @@ export async function routeNewIssue(ctx: JobCtx, issueId: string) {
   }
 
   // committee: the decision buttons, now.
-  const urgentNote = iss.priority === 'urgent' ? '\n⚠️ חירום: אם לא תחליטו תוך שעה, ועד1 מטפלת בעצמה.'
-    : iss.priority === 'high' ? '\nסומנה דחופה.' : ''
+  const urgentNote = iss.priority === 'urgent' ? '\n⚠️ הדייר סימן אותה כחירום.'
+    : iss.priority === 'high' ? '\nהדייר סימן אותה כדחופה.' : ''
   const text = `שלום, כאן ועד1.\nנפתחה פנייה ב${b?.name || 'בניין'}:\n*${what}*${iss.description ? `\n${String(iss.description).slice(0, 300)}` : ''}${urgentNote}\n\n`
     + `ועד1 תטפל: אנחנו מחליטים אם לשלוח את איש האחזקה שלנו או לבקש הצעות מספקים. הצעת ספק מגיעה אליכם לאישור לפני כל הזמנה.\n`
     + `הוועד יטפל: אתם מטפלים בעצמכם וסוגרים את הפנייה באפליקציה.\n`
@@ -1221,9 +1220,9 @@ async function askVaad1(ctx: JobCtx, iss: Record<string, any>, why: 'route' | 'c
     handled_at: now, vaad1_suggestion: suggestion, vaad1_asked_at: now }).eq('id', iss.id)
   const urgent = isUrgent(iss.priority)
   const { data: b } = await ctx.svc.from('buildings').select('name').eq('id', iss.building_id).maybeSingle()
-  const why_he = why === 'committee' ? 'הוועד ביקש שוועד1 תטפל' : why === 'no_answer' ? 'חירום בלי החלטת ועד שעה' : 'התחום מנותב לוועד1'
+  const why_he = why === 'route' ? 'התחום מנותב לוועד1' : 'הוועד ביקש שוועד1 תטפל'
   const text = `ועד1 — החלטה נדרשת (${why_he})\n${b?.name || ''}: *${whatOf(iss)}*${iss.description ? `\n${String(iss.description).slice(0, 300)}` : ''}\n`
-    + `${iss.category ? `תחום: ${iss.category}\n` : ''}${urgent ? `${iss.priority === 'urgent' ? 'חירום' : 'דחוף'}: אם לא תחליט תוך ${VAAD1_DECIDE_MIN} דקות, יוצא לפי ההמלצה.\n` : ''}`
+    + `${iss.category ? `תחום: ${iss.category}\n` : ''}${urgent ? `הדייר סימן אותה ${iss.priority === 'urgent' ? 'כחירום' : 'כדחופה'}. שום דבר לא יוצא עד שתחליט.\n` : ''}`
     + `המלצה: ${SUGGEST_LABEL[suggestion]}.`
   let sent = 0
   for (const to of await adminPhones(ctx)) {
@@ -1233,11 +1232,11 @@ async function askVaad1(ctx: JobCtx, iss: Record<string, any>, why: 'route' | 'c
   await emailAdmins(ctx.svc, `${urgent ? '[דחוף] ' : ''}החלטה נדרשת: ${whatOf(iss)}`,
     [why_he, `${b?.name || ''} · ${iss.category || ''}`, `המלצה: ${SUGGEST_LABEL[suggestion]}.`,
       sent ? 'נשלחו לך כפתורים בוואטסאפ.' : 'אין חלון וואטסאפ פתוח — אפשר להחליט במסך התקלות.', `${APP}/issues`], iss.building_id)
-  const committeeLine = `נעדכן בהמשך${urgent ? ' (תוך חצי שעה)' : ''}.`
+  const committeeLine = 'נעדכן בהמשך.'
   return { suggestion, committeeLine, text: `✅ התקבל. ועד1 מטפלת ב"${iss.title}"${iss.ticket_no ? ` (#${iss.ticket_no})` : ''} — ${committeeLine}` }
 }
 
-/** The admin's choice (WhatsApp button, the app, or the 30-minute default). */
+/** The admin's choice (WhatsApp button or the app). */
 export async function vaad1Decide(ctx: JobCtx, issueId: string, mode: 'handyman' | 'quotes', by: 'admin' | 'timeout') {
   const { data: iss } = await ctx.svc.from('issues').select(ISSUE_COLS).eq('id', issueId).maybeSingle()
   if (!iss) return { ok: false, text: 'התקלה לא נמצאה.' }
@@ -1321,7 +1320,7 @@ async function executeHandling(ctx: JobCtx, issueId: string, mode: string): Prom
 }
 
 // ── Scheduler pieces ────────────────────────────────────────────────────────
-/** What the opening trigger missed, emergencies nobody decided on, and ועד1's 30 minutes. */
+/** What the opening trigger missed, and one reminder for an urgent issue nobody decided on. */
 async function autoTakeIssues(ctx: JobCtx) {
   const now = Date.now()
   const open = `(${DONE.join(',')})`
@@ -1333,31 +1332,27 @@ async function autoTakeIssues(ctx: JobCtx) {
     .gte('created_at', new Date(now - 86400000).toISOString()).limit(20)
   for (const i of missed || []) out.push({ issueId: i.id, reason: 'route', ...(await routeNewIssue(ctx, i.id)) })
 
-  // 2. The committee did not decide: an emergency after an hour, "דחוף" after four.
+  // 2. The committee did not decide on an urgent issue: one reminder, an
+  //    emergency after an hour and "דחוף" after four. How urgent it is was the
+  //    resident's word and the decision is the committee's, so nothing is taken
+  //    over or sent out here — neither to ועד1 nor to the handyman.
   for (const [prio, wait] of [['urgent', URGENT_WAIT_MIN], ['high', HIGH_WAIT_MIN]] as const) {
     const { data: rows } = await ctx.svc.from('issues').select('id').not('building_id', 'in', await dormantList(ctx))
-      .is('handler', null).is('auto_taken_at', null).eq('priority', prio).not('status', 'in', open)
+      .is('handler', null).is('urgent_reminded_at', null).is('auto_taken_at', null).eq('priority', prio).not('status', 'in', open)
       .lte('created_at', new Date(now - wait * 60000).toISOString())
       .gte('created_at', new Date(now - 86400000).toISOString()).limit(20)   // an old forgotten one is not urgent now
     for (const i of rows || []) {
-      const { data: claimed } = await ctx.svc.from('issues').update({ auto_taken_at: new Date().toISOString(), auto_taken_reason: `${prio}_no_answer` })
-        .eq('id', i.id).is('auto_taken_at', null).is('handler', null).select(ISSUE_COLS).maybeSingle()
+      const { data: claimed } = await ctx.svc.from('issues').update({ urgent_reminded_at: new Date().toISOString() })
+        .eq('id', i.id).is('urgent_reminded_at', null).is('handler', null).select(ISSUE_COLS).maybeSingle()
       if (!claimed) continue
-      const r = await askVaad1(ctx, claimed, 'no_answer')
       const what = whatOf(claimed)
-      const hours = prio === 'urgent' ? 'שעה' : 'ארבע שעות'
-      await tellCommittee(ctx, claimed, `שלום, כאן ועד1.\nהתקלה ה${prio === 'urgent' ? 'דחופה (חירום)' : 'דחופה'} *${what}* חיכתה ${hours} בלי החלטה, אז ועד1 לקחה אותה.\n${r.committeeLine}`,
-        `חיכתה ${hours} בלי החלטה, ועד1 לקחה אותה.`, `דחוף נלקח אוטומטית: ${what}`)
-      out.push({ issueId: i.id, reason: `${prio}_no_answer` })
+      const label = prio === 'urgent' ? 'כחירום' : 'כדחופה'
+      const sent = await tellCommittee(ctx, claimed,
+        `שלום, כאן ועד1.\nתזכורת: הפנייה *${what}* טרם טופלה. הדייר סימן אותה ${label}.\nההחלטה אצל הוועד, ושום דבר לא יוצא בלעדיכם.`,
+        `טרם טופלה. הדייר סימן אותה ${label}, והיא ממתינה להחלטת הוועד.`, `תזכורת דחוף לוועד: ${what}`,
+        [['ועד1 תטפל', `issue:${claimed.id}:vaad1`], ['הוועד יטפל', `issue:${claimed.id}:self`]])
+      out.push({ issueId: i.id, reason: `${prio}_reminder`, sent })
     }
-  }
-
-  // 3. ועד1 did not decide a דחוף/חירום within 30 minutes: the suggestion goes out.
-  const { data: waiting } = await ctx.svc.from('issues').select('id, vaad1_suggestion').not('building_id', 'in', await dormantList(ctx)).eq('stage', 'awaiting_vaad1')
-    .in('priority', ['urgent', 'high']).lte('vaad1_asked_at', new Date(now - VAAD1_DECIDE_MIN * 60000).toISOString()).limit(20)
-  for (const i of waiting || []) {
-    const mode = i.vaad1_suggestion === 'quotes' ? 'quotes' : 'handyman'
-    out.push({ issueId: i.id, reason: 'vaad1_timeout', ...(await vaad1Decide(ctx, i.id, mode, 'timeout')) })
   }
   return out
 }

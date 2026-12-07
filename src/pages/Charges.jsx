@@ -219,7 +219,7 @@ export default function Charges() {
               <span className="block font-normal text-[var(--text-muted)]">מעל הסכום, ההצעה הזולה מגיעה אליכם לאישור. 0 = כל הצעה מגיעה לאישור. שעות אחזקה נספרות לפי הכרטיסייה.</span>
             </label>
           )}
-          <p className="text-[12px] text-[var(--text-muted)]">בכל מצב: מקרה חירום מהרשימה שאף אחד לא טיפל בו תוך שעה, ועד1 מטפלת בו בעצמה.</p>
+          <p className="text-[12px] text-[var(--text-muted)]">תקלה שדייר סימן כדחופה או כחירום לא עוברת לאף אחד בלי החלטה שלכם: היא מודגשת באדום במסך הפניות, ואתם מקבלים תזכורת בוואטסאפ.</p>
         </div>
       </SectionCard>
 
