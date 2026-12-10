@@ -22,13 +22,20 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 // deno-lint-ignore no-explicit-any
 type Any = any
 
-// Their screens load everything from a versioned folder (manager.darimpo.com/4-395/…)
-// and the number moves with each release, so read it off the front page.
-async function baseUrl(): Promise<string> {
-  const r = await fetch(HOST, { headers: { 'User-Agent': UA } })
-  const html = await r.text()
-  const m = html.match(/manager\.darimpo\.com\/(\d+-\d+)\//)
-  return m ? `${HOST}${m[1]}/` : HOST
+// Every call goes to a versioned folder (manager.darimpo.com/4-395/…) and the
+// number moves with each of their releases. It is written only inside their
+// compiled script, so it is read from there once and kept with the building's
+// settings; a 404 later means they released, and it is read again.
+async function findVersion(): Promise<string> {
+  const get = (path: string) => fetch(HOST + path, { headers: { 'User-Agent': UA } }).then((r) => r.text())
+  const boot = await get('darimpo/darimpo.nocache.js')
+  const names = [...new Set(boot.match(/[0-9A-F]{32}/g) || [])]
+  for (const name of names.slice(0, 6)) {
+    const js = await get(`darimpo/${name}.cache.js`)
+    const m = js.match(/'(\d+-\d+)'\);[^;]{0,80}manager\.darimpo/)
+    if (m) return m[1]
+  }
+  return ''
 }
 
 async function call(base: string, endpoint: string, params: Record<string, string>): Promise<{ status: number; data: Any; raw: string }> {
@@ -158,8 +165,21 @@ Deno.serve(async (req) => {
     if (!bridge?.email || !bridge?.secret_id) return json({ error: 'לא נשמרו פרטי התחברות לחברת הניהול' }, 400)
     const { data: password } = await svc.rpc('mgmt_bridge_get_secret', { p_building: buildingId })
     if (!password) return json({ error: 'לא נשמרה סיסמה' }, 400)
-    const base = await baseUrl()
-    const session = await login(base, bridge.email, String(password))
+    let version = String(cfg.version || '') || await findVersion()
+    let base = version ? `${HOST}${version}/` : HOST
+    let session = await login(base, bridge.email, String(password))
+    if (session.res.status === 404) {
+      const fresh = await findVersion()
+      if (fresh && fresh !== version) {
+        version = fresh
+        base = `${HOST}${version}/`
+        session = await login(base, bridge.email, String(password))
+      }
+    }
+    if (version && version !== cfg.version) {
+      cfg.version = version
+      await svc.from('mgmt_bridge').update({ config: cfg }).eq('building_id', buildingId)
+    }
 
     if (action === 'test') {
       // deno-lint-ignore no-explicit-any
