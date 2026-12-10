@@ -3,6 +3,7 @@ import { supabase } from '@/lib/supabase'
 import { toast, toastError } from '@/lib/toast'
 import { BuildingJoinLink } from '@/components/common/BuildingJoinLink'
 import { GateSyncQueue } from '@/components/common/GateSyncQueue'
+import { MgmtForwardSettings } from '@/components/issues/MgmtForward'
 import { useCollection, useBuildingContext } from '@/hooks/useStore'
 import { useAuth } from '@/hooks/useAuth'
 import { Button } from '@/components/ui/button'
@@ -756,6 +757,15 @@ function Buildings() {
                 <h4 className="text-sm font-semibold text-[var(--text-primary)] mb-1">עדכונים ל-OpenGate</h4>
                 <p className="text-[12px] text-[var(--text-muted)] mb-3">כל שינוי במספרי השער של דירה נרשם כאן. הזינו אותו ב-OpenGate וסמנו עודכן.</p>
                 <GateSyncQueue buildingId={editingId} />
+              </div>
+            )}
+
+            {/* Temporary bridge: pass issues to the management company's own system */}
+            {editingId && (isAdmin || isCommittee) && (
+              <div>
+                <h4 className="text-sm font-semibold text-[var(--text-primary)] mb-1">העברת פניות לחברת הניהול</h4>
+                <p className="text-[12px] text-[var(--text-muted)] mb-3">כשהכפתור מוצג, חבר ועד יכול להעביר פנייה למערכת DARIMPO של חברת הניהול בלחיצה. הפנייה נפתחת שם בשם בעל החשבון שנשמר כאן. שום דבר לא עובר לבד.</p>
+                <MgmtForwardSettings buildingId={editingId} />
               </div>
             )}
 

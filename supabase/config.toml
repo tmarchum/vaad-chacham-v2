@@ -29,3 +29,6 @@ verify_jwt = false # GitHub Actions cron authenticates with CRON_SECRET, fail cl
 
 [functions.billing-statements]
 verify_jwt = false # GitHub Actions cron authenticates with CRON_SECRET, fail closed; admin calls check the JWT in code
+
+[functions.mgmt-forward]
+verify_jwt = true

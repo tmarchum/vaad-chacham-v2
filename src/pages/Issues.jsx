@@ -26,6 +26,7 @@ import { waLink, telHref, isWhatsappable, waNumber } from '@/lib/phone'
 import { sendOrOpen, isWhatsappSystemEnabled, systemSendWhatsapp } from '@/lib/whatsapp'
 import { notifyIssueStatus, notifyIssueOpened, notifyIssueDispatch, describeIssueNotified } from '@/lib/notify'
 import { useAuth } from '@/hooks/useAuth'
+import { MgmtForwardButton } from '@/components/issues/MgmtForward'
 import {
   loadServiceConfig, loadPunchBalance, punchesFor, isOffHours, punchRules,
   loadBuildingBilling, loadPriceLists, partLineTotal,
@@ -2237,6 +2238,10 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
                   </Button>
                 )}
                 {/* Rarely needed: kept out of the way, behind "⋯". */}
+                {/* Temporary: the building's management company takes its work in its own system. */}
+                {isCommitteeUser && (selectedBuilding?.mgmt_forward_enabled ?? selectedBuilding?.mgmtForwardEnabled) && (
+                  <MgmtForwardButton key={iss.id} issue={iss} buildingId={selectedBuilding.id} />
+                )}
                 {/* Opens in the flow, not as a popover: a popover got clipped by the modal's edge. */}
                 {/* It sits at the bottom of a scrolling modal, so the options opened
                     below the fold; bring them into view instead of making the user scroll. */}
