@@ -77,11 +77,17 @@ function skeleton(v: Any, depth = 0, key = ''): Any {
   return v
 }
 
-async function login(base: string, email: string, password: string) {
-  const res = await call(base, 'loginUser', { email, password, entrance: 'DARIMPO' })
+// Their screen first asks for an anonymous session (setDefinition) and sends
+// its id with every later call, the login included. Without it loginUser
+// answers 200 with an empty body.
+async function login(base: string, version: string, email: string, password: string) {
+  const def = await call(base, 'setDefinition', { language: 'iw', applicationVersion: version, uuid: crypto.randomUUID() })
+  const anon = find(def.data, ['sessionId', 'sessionToken'])
+  if (!anon) return { ok: false, token: '', res: def, step: 'setDefinition' }
+  const res = await call(base, 'loginUser', { email, password, entrance: 'DARIMPO', sessionToken: String(anon) })
   const ok = res.data?.isSuccess === true || res.data?.isSuccess === 1 || res.data?.isSuccess === '1'
-  const token = ok ? find(res.data, ['sessionToken', 'token']) : undefined
-  return { ok: ok && !!token, token: token ? String(token) : '', res }
+  const token = find(res.data, ['sessionToken', 'sessionId']) ?? anon
+  return { ok, token: String(token), res, step: 'loginUser' }
 }
 
 // Collect every {id, name}-like object that sits under a key naming areas /
@@ -167,13 +173,13 @@ Deno.serve(async (req) => {
     if (!password) return json({ error: 'לא נשמרה סיסמה' }, 400)
     let version = String(cfg.version || '') || await findVersion()
     let base = version ? `${HOST}${version}/` : HOST
-    let session = await login(base, bridge.email, String(password))
+    let session = await login(base, version, bridge.email, String(password))
     if (session.res.status === 404) {
       const fresh = await findVersion()
       if (fresh && fresh !== version) {
         version = fresh
         base = `${HOST}${version}/`
-        session = await login(base, bridge.email, String(password))
+        session = await login(base, version, bridge.email, String(password))
       }
     }
     if (version && version !== cfg.version) {
@@ -183,7 +189,7 @@ Deno.serve(async (req) => {
 
     if (action === 'test') {
       // deno-lint-ignore no-explicit-any
-      const diag: any = { at: new Date().toISOString(), ok: session.ok, base, loginStatus: session.res.status, login: skeleton(session.res.data ?? session.res.raw.slice(0, 300)) }
+      const diag: any = { at: new Date().toISOString(), ok: session.ok, base, step: session.step, loginStatus: session.res.status, login: skeleton(session.res.data ?? session.res.raw.slice(0, 300)) }
       let next = { ...cfg, ready: false }
       if (session.ok) {
         const details = await call(base, 'pullLoginUserDetails', { sessionToken: session.token })
