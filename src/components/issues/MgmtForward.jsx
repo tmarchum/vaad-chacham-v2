@@ -44,11 +44,14 @@ const SYSTEM_WORDS = [
   ['מאגרי מים', ['מאגר']],
 ]
 function guessSystem(issue, types) {
-  const text = `${issue.title || ''} ${issue.category || ''}`
-  for (const [name, words] of SYSTEM_WORDS) {
-    if (!words.some((w) => text.includes(w))) continue
-    const hit = types.find((t) => t.name.replace(/\s+/g, ' ').trim() === name)
-    if (hit) return hit.id
+  // The title says what broke; the category is a wide drawer ("gates, doors and
+  // parking"), so it is only asked when the title says nothing.
+  for (const text of [issue.title || '', issue.category || '']) {
+    for (const [name, words] of SYSTEM_WORDS) {
+      if (!words.some((w) => text.includes(w))) continue
+      const hit = types.find((t) => t.name.replace(/\s+/g, ' ').trim() === name)
+      if (hit) return hit.id
+    }
   }
   return types.find((t) => t.type === 0)?.id || ''
 }
