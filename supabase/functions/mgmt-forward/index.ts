@@ -80,8 +80,10 @@ function skeleton(v: Any, depth = 0, key = ''): Any {
 // Their screen first asks for an anonymous session (setDefinition) and sends
 // its id with every later call, the login included. Without it loginUser
 // answers 200 with an empty body.
-async function login(base: string, version: string, email: string, password: string) {
-  const def = await call(base, 'setDefinition', { language: 'iw', applicationVersion: version, uuid: crypto.randomUUID() })
+async function login(base: string, device: string, email: string, password: string) {
+  // The same fields their web screen sends; it sends no applicationVersion, and
+  // sending one is refused as an out-of-date app.
+  const def = await call(base, 'setDefinition', { language: 'iw', modelPhone: 'Win32', patformPhone: 'web', systemVersionPhone: 'Chrome 126', uuid: device })
   const anon = find(def.data, ['sessionId', 'sessionToken'])
   if (!anon) return { ok: false, token: '', res: def, step: 'setDefinition' }
   const res = await call(base, 'loginUser', { email, password, entrance: 'DARIMPO', sessionToken: String(anon) })
@@ -171,19 +173,22 @@ Deno.serve(async (req) => {
     if (!bridge?.email || !bridge?.secret_id) return json({ error: 'לא נשמרו פרטי התחברות לחברת הניהול' }, 400)
     const { data: password } = await svc.rpc('mgmt_bridge_get_secret', { p_building: buildingId })
     if (!password) return json({ error: 'לא נשמרה סיסמה' }, 400)
+    // One steady device id per building, as a browser keeps one in its storage.
+    const device = String(cfg.device || '') || crypto.randomUUID()
     let version = String(cfg.version || '') || await findVersion()
     let base = version ? `${HOST}${version}/` : HOST
-    let session = await login(base, version, bridge.email, String(password))
+    let session = await login(base, device, bridge.email, String(password))
     if (session.res.status === 404) {
       const fresh = await findVersion()
       if (fresh && fresh !== version) {
         version = fresh
         base = `${HOST}${version}/`
-        session = await login(base, version, bridge.email, String(password))
+        session = await login(base, device, bridge.email, String(password))
       }
     }
-    if (version && version !== cfg.version) {
+    if ((version && version !== cfg.version) || device !== cfg.device) {
       cfg.version = version
+      cfg.device = device
       await svc.from('mgmt_bridge').update({ config: cfg }).eq('building_id', buildingId)
     }
 
