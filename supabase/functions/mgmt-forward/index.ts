@@ -11,7 +11,7 @@
 //   { action: 'forward', issueId, areaId?, type? }          → open the issue there, mark it here
 //
 // DARIMPO publishes no API. This speaks the same form posts its own web screen
-// sends (loginUser, addOrganizationTask), so a change on their side can break it;
+// sends (loginUser, addServiceCall), so a change on their side can break it;
 // every failure comes back as a plain message and the issue stays unmarked.
 
 import { corsHeaders, json, serviceClient, identifyCaller } from '../_shared/mod.ts'
@@ -64,7 +64,7 @@ function find(obj: Any, keys: string[], depth = 0): Any {
 // The shape of a response with the values cut short and anything secret
 // blanked — enough to see which fields exist, kept for fixing the mapping.
 function skeleton(v: Any, depth = 0, key = ''): Any {
-  if (/token|password|secret|session/i.test(key)) return '«redacted»'
+  if (/token|password|secret|session|secure|silent|login|name|user/i.test(key)) return '«redacted»'
   if (v === null || v === undefined) return null
   if (Array.isArray(v)) return depth > 4 ? `[${v.length}]` : v.slice(0, 12).map((x) => skeleton(x, depth + 1))
   if (typeof v === 'object') {
@@ -92,18 +92,22 @@ async function login(base: string, device: string, email: string, password: stri
   return { ok, token: String(token), res, step: 'loginUser' }
 }
 
-// Collect every {id, name}-like object that sits under a key naming areas /
-// buildings / task kinds, wherever the account's details keep them.
-function collect(obj: Any, keyRe: RegExp, out: { id: string; name: string }[] = [], depth = 0, under = false) {
-  if (!obj || typeof obj !== 'object' || depth > 7) return out
-  if (Array.isArray(obj)) { for (const x of obj) collect(x, keyRe, out, depth + 1, under); return out }
-  if (under) {
-    const id = obj.id ?? obj.areaId ?? obj.buildingId
-    const name = obj.name ?? obj.description ?? obj.areaName ?? obj.buildingName ?? obj.address
-    if (id !== undefined && name && !out.some((o) => o.id === String(id))) out.push({ id: String(id), name: String(name).slice(0, 80) })
+// What the account can open a fault on: the building, its floors and
+// apartments (their "אזור"), and its systems (their "מערכת").
+function readAccount(data: Any) {
+  const info = data?.infoData || {}
+  const b = info.building || {}
+  const map = b.areaMap || {}
+  const named = (list: Any, label: string) => (Array.isArray(list) ? list : [])
+    .map((a: Any) => ({ id: String(a.id), name: `${label} ${a.name}` }))
+  return {
+    buildingId: b.id ? String(b.id) : '',
+    managementOrganizationId: String(b.managementOrganizationId || info.managementOrganization?.id || ''),
+    userId: info.user?.id ? String(info.user.id) : '',
+    areas: [...named(map['1'], 'קומה'), ...named(map['0'], 'דירה')],
+    types: (Array.isArray(b.buildingFacilities) ? b.buildingFacilities : [])
+      .map((f: Any) => ({ id: String(f.id), name: String(f.name || '').trim(), type: Number(f.type) || 0 })),
   }
-  for (const [k, v] of Object.entries(obj)) collect(v, keyRe, out, depth + 1, under || keyRe.test(k))
-  return out
 }
 
 Deno.serve(async (req) => {
@@ -194,28 +198,20 @@ Deno.serve(async (req) => {
 
     if (action === 'test') {
       // deno-lint-ignore no-explicit-any
-      const diag: any = { at: new Date().toISOString(), ok: session.ok, base, step: session.step, loginStatus: session.res.status, login: skeleton(session.res.data ?? session.res.raw.slice(0, 300)) }
+      const diag: any = { at: new Date().toISOString(), ok: session.ok, step: session.step, status: session.res.status }
       let next = { ...cfg, ready: false }
       if (session.ok) {
-        const details = await call(base, 'pullLoginUserDetails', { sessionToken: session.token })
-        diag.detailsStatus = details.status
-        diag.details = skeleton(details.data ?? details.raw.slice(0, 300))
-        const both = { login: session.res.data, details: details.data }
-        const info = session.res.data?.infoData || {}
-        next = {
-          ...cfg,
-          ready: true,
-          userId: String(find(both, ['userId']) ?? info.id ?? ''),
-          managementOrganizationId: String(find(both, ['managementOrganizationId']) ?? ''),
-          buildings: collect(both, /building/i),
-          areas: collect(both, /area/i),
-          types: collect(both, /taskType|organizationTaskType/i),
-        }
+        const acct = readAccount(session.res.data)
+        next = { ...cfg, ...acct, ready: !!acct.buildingId }
+        if (!acct.buildingId) diag.shape = skeleton(session.res.data)
+      } else {
+        // Kept only when it failed, with names and anything secret blanked.
+        diag.reply = skeleton(session.res.data ?? session.res.raw.slice(0, 300))
       }
       await svc.from('mgmt_bridge').update({ last_test: diag, config: next, updated_at: new Date().toISOString() }).eq('building_id', buildingId)
-      return session.ok
-        ? json({ ok: true, areas: next.areas, types: next.types })
-        : json({ ok: false, error: 'ההתחברות לחברת הניהול נכשלה. בדקו את המייל והסיסמה.' })
+      if (session.ok && next.ready) return json({ ok: true, areas: next.areas, types: next.types })
+      const refused = session.step === 'loginUser' && session.res.data?.isSuccess === false
+      return json({ ok: false, error: refused ? 'חברת הניהול דחתה את ההתחברות. בדקו את המייל והסיסמה.' : 'לא הצלחנו להתחבר למערכת של חברת הניהול. הפרטים נשמרו, ננסה לתקן.' })
     }
 
     if (action === 'forward') {
@@ -238,27 +234,37 @@ Deno.serve(async (req) => {
         `פנייה ${issue.ticket_no} בוועד1.`,
       ].filter(Boolean).join('\n')
 
+      // A fault report there is a "service call": the building, where in it
+      // (floor or apartment), which system, and the text. Reported by the
+      // account's own user, now.
+      const area = (cfg.areas || []).find((x: Any) => x.id === String(body.areaId || '')) || (cfg.areas || [])[0]
+      const facility = (cfg.types || []).find((x: Any) => x.id === String(body.type || ''))
+        || (cfg.types || []).find((x: Any) => x.type === 0)
+      if (!cfg.buildingId || !area) return json({ error: 'נדרשת בדיקת חיבור מחדש בהגדרות הבניין' }, 400)
       const params: Record<string, string> = {
         sessionToken: session.token,
+        buildingId: String(cfg.buildingId),
         description,
-        isResidentRequest: '0',
+        areaId: area.id,
+        reportedDate: String(Date.now()),
+        status: '0',
+        isPublic: '0',
         isEmergency: issue.priority === 'urgent' ? '1' : '0',
       }
-      const areaId = String(body.areaId || cfg.defaultAreaId || (cfg.areas || [])[0]?.id || '')
-      const darimpoBuilding = String(cfg.buildingId || (cfg.buildings || [])[0]?.id || '')
-      if (areaId) params.areaId = areaId
-      if (darimpoBuilding) params.buildingId = darimpoBuilding
-      if (cfg.managementOrganizationId) params.managementOrganizationId = String(cfg.managementOrganizationId)
-      if (body.type !== undefined && body.type !== '') params.type = String(body.type)
+      if (cfg.userId) params.reporterId = String(cfg.userId)
+      if (facility) {
+        params.buildingFacilityId = facility.id
+        params.buildingFacilityType = String(facility.type)
+      }
 
-      const res = await call(base, 'addOrganizationTask', params)
-      const ok = res.data?.isSuccess === true || res.data?.isSuccess === 1 || res.data?.isSuccess === '1'
+      const res = await call(base, 'addServiceCall', params)
+      const ok = res.data?.isSuccess === true
       await svc.from('mgmt_bridge').update({
-        last_test: { at: new Date().toISOString(), ok, forward: true, sent: Object.keys(params), status: res.status, response: skeleton(res.data ?? res.raw.slice(0, 300)) },
+        last_test: { at: new Date().toISOString(), ok, forward: true, sent: Object.keys(params), status: res.status, reply: skeleton(res.data ?? res.raw.slice(0, 300)) },
       }).eq('building_id', buildingId)
       if (!ok) return json({ error: 'חברת הניהול לא קיבלה את הפנייה. היא לא סומנה כהועברה.' }, 502)
 
-      const ref = find(res.data, ['OrganizationTask_id', 'taskId', 'id'])
+      const ref = find(res.data?.infoData, ['serviceCallId', 'id'])
       const { error } = await svc.from('issues').update({
         mgmt_forwarded_at: new Date().toISOString(), mgmt_forwarded_by: caller.uid, mgmt_ref: ref !== undefined ? String(ref) : null,
       }).eq('id', issue.id).is('mgmt_forwarded_at', null)

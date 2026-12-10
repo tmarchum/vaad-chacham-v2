@@ -21,6 +21,38 @@ async function call(payload) {
   return data || {}
 }
 
+// Which of their systems an issue of ours most likely belongs to, by the words
+// in its category and title. A first guess only; the member can change it.
+const SYSTEM_WORDS = [
+  ['תאורת חירום', ['תאורת חירום']],
+  ['תאורה', ['תאורה', 'נורה', 'מנורה', 'אור ']],
+  ['חשמל', ['חשמל', 'קצר', 'שקע']],
+  ['מעלית', ['מעלית']],
+  ['אינסטלציה', ['אינסטלציה', 'נזילה', 'סתימה', 'ביוב', 'צנרת', 'מים']],
+  ['חדר ,פיר אשפה', ['אשפה', 'זבל', 'פח']],
+  ['שערים חשמליים', ['שער']],
+  ['דלתות', ['דלת', 'מחזיר שמן', 'מנעול']],
+  ['חלונות', ['חלון']],
+  ['חניה', ['חניה', 'חניון']],
+  ['גינה', ['גינה', 'גינון', 'השקיה', 'עלים']],
+  ['נקיון', ['ניקיון', 'נקיון', 'לכלוך', 'ריח']],
+  ['אינטרקום', ['אינטרקום']],
+  ['כיבוי אש', ['כיבוי', 'ספרינקלר', 'גלאי']],
+  ['הדברה', ['הדברה', 'ג\'וק', 'מזיק', 'עכבר']],
+  ['תיבות דואר', ['דואר']],
+  ['גנרטור חרום', ['גנרטור']],
+  ['מאגרי מים', ['מאגר']],
+]
+function guessSystem(issue, types) {
+  const text = `${issue.title || ''} ${issue.category || ''}`
+  for (const [name, words] of SYSTEM_WORDS) {
+    if (!words.some((w) => text.includes(w))) continue
+    const hit = types.find((t) => t.name.replace(/\s+/g, ' ').trim() === name)
+    if (hit) return hit.id
+  }
+  return types.find((t) => t.type === 0)?.id || ''
+}
+
 /** Building settings: the login, a connection test and the switch that shows the button. */
 export function MgmtForwardSettings({ buildingId }) {
   const [st, setSt] = useState(null)
@@ -115,8 +147,10 @@ export function MgmtForwardButton({ issue, buildingId }) {
   const start = async () => {
     setOpen(true)
     const s = await call({ action: 'status', buildingId })
-    setSt(s.error ? { areas: [], types: [] } : s)
+    if (s.error || !s.ready) { setOpen(false); toastError(s.error || 'נדרשת בדיקת חיבור בהגדרות הבניין'); return }
+    setSt(s)
     setAreaId(s.areas?.[0]?.id || '')
+    setType(guessSystem(issue, s.types || []))
   }
 
   const send = async () => {
@@ -142,9 +176,9 @@ export function MgmtForwardButton({ issue, buildingId }) {
             <p>הפנייה <b>{issue.title}</b> תיפתח במערכת של חברת הניהול בשמך, עם התיאור, מספר הדירה ושם המשפחה של המדווח.</p>
             {!st ? <p className="text-[var(--text-muted)]">טוען…</p> : (
               <>
-                {st.areas?.length > 1 && (
+                {st.areas?.length > 0 && (
                   <label className="block space-y-1">
-                    <span className="text-[13px] text-[var(--text-secondary)]">אזור</span>
+                    <span className="text-[13px] text-[var(--text-secondary)]">איפה בבניין</span>
                     <select className={selectCls} value={areaId} onChange={(e) => setAreaId(e.target.value)}>
                       {st.areas.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                     </select>
@@ -154,7 +188,6 @@ export function MgmtForwardButton({ issue, buildingId }) {
                   <label className="block space-y-1">
                     <span className="text-[13px] text-[var(--text-secondary)]">מערכת</span>
                     <select className={selectCls} value={type} onChange={(e) => setType(e.target.value)}>
-                      <option value="">ללא</option>
                       {st.types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                     </select>
                   </label>
