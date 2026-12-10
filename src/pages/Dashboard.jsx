@@ -469,7 +469,7 @@ function Dashboard() {
               <div key={iss.id} className={`p-3.5 rounded-[var(--radius)] border space-y-2.5 transition-colors ${urgent ? 'border-[var(--danger)]/30 bg-[var(--danger-light)]/40 hover:border-[var(--danger)]/50' : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--outline-variant)]'}`}>
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2 flex-wrap">
-                    {urgent ? <Badge variant="solid">דחוף</Badge> : <Badge variant="info">{issueStatusLabel(iss.status)}</Badge>}
+                    {urgent ? <Badge variant="solid">דחוף</Badge> : <Badge variant="info">{(iss.mgmt_forwarded_at ?? iss.mgmtForwardedAt) ? 'בטיפול חברת הניהול' : issueStatusLabel(iss.status)}</Badge>}
                     {iss.category && <span className="text-[12px] font-bold text-[var(--text-primary)]">{iss.category}</span>}
                   </div>
                   <span className="text-[11px] text-[var(--text-muted)] flex items-center gap-1 shrink-0">

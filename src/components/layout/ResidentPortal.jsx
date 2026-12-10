@@ -1051,7 +1051,7 @@ function ReportIssueSection({ issues, open, onToggle, onCreated, profile, user }
                     who has it, when someone is coming, or why it was closed. */}
                 {stillOpen && (i.handler || i.scheduled_date) && (
                   <p className="mt-1 text-[12px] text-slate-500">
-                    {i.handler === 'management' ? 'בטיפול חברת הניהול' : i.handler === 'committee' ? 'בטיפול הוועד' : 'בטיפול'}
+                    {i.handler === 'management' || i.mgmt_forwarded_at ? 'בטיפול חברת הניהול' : i.handler === 'committee' ? 'בטיפול הוועד' : 'בטיפול'}
                     {i.scheduled_date ? ` · ביקור מתוכנן ${formatDate(i.scheduled_date)}` : ''}
                     {!i.scheduled_date && i.stage === 'queued_for_visit' ? ' · ממתין לביקור הבא של איש האחזקה' : ''}
                   </p>

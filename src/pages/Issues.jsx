@@ -126,6 +126,12 @@ const BUCKET_TO_STATUS = {
 // Buckets that count as "done" — excluded from SLA timers and "ללא מלווה" nags.
 const DONE_BUCKETS = new Set(['awaiting_payment', 'closed', 'rejected'])
 const isDone = (s) => DONE_BUCKETS.has(bucketOf(s))
+// An issue a committee member passed to the building's management company reads
+// as theirs on every screen until it is done, whatever its fine status.
+const withMgmt = (iss) => !!(iss.mgmt_forwarded_at ?? iss.mgmtForwardedAt) && !isDone(iss.status)
+const statusInfo = (iss) => (withMgmt(iss)
+  ? { ...BUCKET_MAP.in_progress, label: 'בטיפול חברת הניהול' }
+  : bucketInfo(iss.status))
 
 // Which set of actions an issue offers.
 //
@@ -300,7 +306,7 @@ const IssueCard = React.memo(function IssueCard({
   onFinishWork,
 }) {
   const priority = PRIORITY_MAP[iss.priority] || PRIORITY_MAP.medium
-  const status = bucketInfo(iss.status)
+  const status = statusInfo(iss)
   const pendingCount = issueQuotes.filter((q) => q.status === 'pending').length
   const receivedCount = issueQuotes.filter((q) => q.status === 'received').length
   const displayCost = iss.cost != null && iss.cost !== '' ? iss.cost
@@ -481,7 +487,7 @@ function nextAction(iss, svc) {
 
 const IssueRow = React.memo(function IssueRow({ iss, unit, onOpen, onAction, svc }) {
   const priority = PRIORITY_MAP[iss.priority] || PRIORITY_MAP.medium
-  const status = bucketInfo(iss.status)
+  const status = statusInfo(iss)
   const urgent = iss.priority === 'urgent' || iss.priority === 'high'
   const done = isDone(iss.status)
   const overdue = !done && isOverdueSLA(iss)
@@ -1934,7 +1940,7 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
     const rows = [['פנייה', 'כותרת', 'קטגוריה', 'דירה', 'דייר', 'עדיפות', 'סטטוס', 'ספק', 'דווח', 'עלות']]
     filtered.forEach((i) => {
       const u = dir.byId[i.unitId]
-      rows.push([i.ticket_no, i.title, i.category, u?.number, u?.name, PRIORITY_MAP[i.priority]?.label, bucketInfo(i.status).label, i.vendor_name, i.reportedAt ? formatDate(i.reportedAt) : '', i.cost ?? i.estimatedCost ?? ''])
+      rows.push([i.ticket_no, i.title, i.category, u?.number, u?.name, PRIORITY_MAP[i.priority]?.label, statusInfo(i).label, i.vendor_name, i.reportedAt ? formatDate(i.reportedAt) : '', i.cost ?? i.estimatedCost ?? ''])
     })
     const csv = '\uFEFF' + rows.map((r) => r.map((c) => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n')
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
@@ -2285,8 +2291,8 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
               <DetailRow
                 label="סטטוס"
                 value={
-                  <Badge variant={bucketInfo(iss.status).variant}>
-                    {bucketInfo(iss.status).label}
+                  <Badge variant={statusInfo(iss).variant}>
+                    {statusInfo(iss).label}
                   </Badge>
                 }
               />

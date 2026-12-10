@@ -124,7 +124,7 @@ Deno.serve(async (req) => {
     let issue: any = null
     if (action === 'forward') {
       const { data } = await svc.from('issues')
-        .select('id, ticket_no, title, description, category, priority, photo_url, unit_id, building_id, mgmt_forwarded_at')
+        .select('id, ticket_no, title, description, category, priority, photo_url, unit_id, building_id, status, handler, mgmt_forwarded_at')
         .eq('id', String(body.issueId || '')).maybeSingle()
       if (!data) return json({ error: 'הפנייה לא נמצאה' }, 404)
       issue = data
@@ -265,8 +265,14 @@ Deno.serve(async (req) => {
       if (!ok) return json({ error: 'חברת הניהול לא קיבלה את הפנייה. היא לא סומנה כהועברה.' }, 502)
 
       const ref = find(res.data?.infoData, ['serviceCallId', 'id'])
+      // From here the issue is in somebody's hands: it reads "in the management
+      // company's care" on every screen and stops counting as waiting for the
+      // committee. An issue that already moved on keeps its own status.
+      const fresh = ['reported', 'pending_committee', 'acknowledged', 'new', 'open'].includes(issue.status)
       const { error } = await svc.from('issues').update({
         mgmt_forwarded_at: new Date().toISOString(), mgmt_forwarded_by: caller.uid, mgmt_ref: ref !== undefined ? String(ref) : null,
+        ...(fresh ? { status: 'in_progress' } : {}),
+        ...(issue.handler ? {} : { handler: 'committee' }),
       }).eq('id', issue.id).is('mgmt_forwarded_at', null)
       if (error) return json({ error: 'הפנייה נפתחה אצל חברת הניהול, אבל הסימון אצלנו נכשל' }, 500)
       return json({ ok: true, ref: ref !== undefined ? String(ref) : null })
