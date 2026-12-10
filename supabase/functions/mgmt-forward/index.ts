@@ -9,6 +9,7 @@
 //   { action: 'save',    buildingId, email?, password?, enabled? } → save the login / flip the switch
 //   { action: 'test',    buildingId }                       → log in there and read what the account can open
 //   { action: 'forward', issueId, areaId?, type? }          → open the issue there, mark it here
+//   { action: 'sync',    buildingId? | issueId? }         → read back where they stand on what was passed (also run twice a day)
 //
 // DARIMPO publishes no API. This speaks the same form posts its own web screen
 // sends (loginUser, addServiceCall), so a change on their side can break it;
@@ -110,19 +111,98 @@ function readAccount(data: Any) {
   }
 }
 
+// Log in with a building's saved login. One steady device id per building, as
+// a browser keeps one in its storage.
+async function connect(svc: Any, buildingId: string, bridge: Any, cfg: Any) {
+  const { data: password } = await svc.rpc('mgmt_bridge_get_secret', { p_building: buildingId })
+  if (!password) return null
+  const device = String(cfg.device || '') || crypto.randomUUID()
+  let version = String(cfg.version || '') || await findVersion()
+  let base = version ? `${HOST}${version}/` : HOST
+  let session = await login(base, device, bridge.email, String(password))
+  if (session.res.status === 404) {
+    const fresh = await findVersion()
+    if (fresh && fresh !== version) {
+      version = fresh
+      base = `${HOST}${version}/`
+      session = await login(base, device, bridge.email, String(password))
+    }
+  }
+  if ((version && version !== cfg.version) || device !== cfg.device) {
+    cfg.version = version
+    cfg.device = device
+    await svc.from('mgmt_bridge').update({ config: cfg }).eq('building_id', buildingId)
+  }
+  return { base, session }
+}
+
+const OPEN_HERE = ['completed', 'awaiting_payment', 'closed', 'resolved', 'rejected', 'declined']
+
+// Read back the state of the faults this building passed on. Only our own
+// record of them changes: their status, when they say it was handled and what
+// they wrote. The issue's own status is left for the committee.
+async function syncBuilding(svc: Any, buildingId: string, issueId = '') {
+  const { data: bridge } = await svc.from('mgmt_bridge').select('*').eq('building_id', buildingId).maybeSingle()
+  const cfg = (bridge?.config || {}) as Any
+  if (!bridge?.email || !bridge?.secret_id || !cfg.ready) return { checked: 0, failed: 0, skipped: true }
+  let q = svc.from('issues').select('id, mgmt_ref').eq('building_id', buildingId).not('mgmt_ref', 'is', null)
+  q = issueId ? q.eq('id', issueId) : q.not('status', 'in', `(${OPEN_HERE.join(',')})`)
+  const { data: rows } = await q.limit(40)
+  if (!rows?.length) return { checked: 0, failed: 0 }
+
+  const conn = await connect(svc, buildingId, bridge, cfg)
+  // deno-lint-ignore no-explicit-any
+  const note: any = { at: new Date().toISOString(), checked: 0, failed: 0 }
+  if (!conn?.session.ok) {
+    note.login = false
+  } else {
+    for (const row of rows) {
+      const res = await call(conn.base, 'pullServiceCallDetails', { sessionToken: conn.session.token, id: String(row.mgmt_ref) })
+      const sc = res.data?.isSuccess === true ? find(res.data.infoData, ['serviceCall']) : null
+      if (!sc || typeof sc !== 'object' || sc.status === undefined) {
+        note.failed++
+        if (!note.reply) note.reply = skeleton(res.data ?? res.raw.slice(0, 300))
+        continue
+      }
+      const resolved = Number(sc.resolvedDate) > 0 ? new Date(Number(sc.resolvedDate)).toISOString() : null
+      await svc.from('issues').update({
+        mgmt_status: Number(sc.status),
+        mgmt_resolved_at: resolved,
+        mgmt_done_note: String(sc.descriptionDone || '').trim().slice(0, 1000) || null,
+        mgmt_synced_at: note.at,
+      }).eq('id', row.id)
+      note.checked++
+    }
+  }
+  await svc.from('mgmt_bridge').update({ config: { ...cfg, last_sync: note } }).eq('building_id', buildingId)
+  return note
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
   try {
     const svc = serviceClient()
-    const caller = await identifyCaller(req, svc)
-    if (!caller || caller.kind !== 'user' || !['admin', 'committee'].includes(caller.role)) return json({ error: 'forbidden' }, 401)
     const body = await req.json().catch(() => ({}))
     const action = String(body.action || '')
+
+    // The twice-daily run: every building with a working login.
+    const tick = req.headers.get('x-sync-secret') || ''
+    if (tick) {
+      const { data: good } = await svc.rpc('mgmt_sync_secret_ok', { p: tick })
+      if (good !== true || action !== 'sync') return json({ error: 'forbidden' }, 401)
+      const { data: all } = await svc.from('mgmt_bridge').select('building_id')
+      const out = []
+      for (const b of all || []) out.push(await syncBuilding(svc, b.building_id))
+      return json({ ok: true, buildings: out.length })
+    }
+
+    const caller = await identifyCaller(req, svc)
+    if (!caller || caller.kind !== 'user' || !['admin', 'committee'].includes(caller.role)) return json({ error: 'forbidden' }, 401)
 
     let buildingId = String(body.buildingId || '')
     // deno-lint-ignore no-explicit-any
     let issue: any = null
-    if (action === 'forward') {
+    if (action === 'forward' || (action === 'sync' && body.issueId)) {
       const { data } = await svc.from('issues')
         .select('id, ticket_no, title, description, category, priority, photo_url, unit_id, building_id, status, handler, mgmt_forwarded_at')
         .eq('id', String(body.issueId || '')).maybeSingle()
@@ -148,6 +228,16 @@ Deno.serve(async (req) => {
     })
 
     if (action === 'status') return json(view())
+
+    if (action === 'sync') {
+      const r: Any = await syncBuilding(svc, buildingId, issue?.id || '')
+      if (r.skipped || r.login === false) return json({ error: 'לא הצלחנו להתחבר למערכת של חברת הניהול' }, 502)
+      if (issue && !r.checked) return json({ error: 'לא הצלחנו לקרוא את מצב התקלה אצל חברת הניהול' }, 502)
+      const { data: now } = issue
+        ? await svc.from('issues').select('mgmt_status, mgmt_resolved_at, mgmt_done_note, mgmt_synced_at').eq('id', issue.id).maybeSingle()
+        : { data: null }
+      return json({ ok: true, checked: r.checked, failed: r.failed, issue: now })
+    }
 
     if (action === 'save') {
       const email = body.email !== undefined ? String(body.email).trim() : undefined
@@ -175,26 +265,9 @@ Deno.serve(async (req) => {
 
     // Both remaining actions talk to DARIMPO with the saved login.
     if (!bridge?.email || !bridge?.secret_id) return json({ error: 'לא נשמרו פרטי התחברות לחברת הניהול' }, 400)
-    const { data: password } = await svc.rpc('mgmt_bridge_get_secret', { p_building: buildingId })
-    if (!password) return json({ error: 'לא נשמרה סיסמה' }, 400)
-    // One steady device id per building, as a browser keeps one in its storage.
-    const device = String(cfg.device || '') || crypto.randomUUID()
-    let version = String(cfg.version || '') || await findVersion()
-    let base = version ? `${HOST}${version}/` : HOST
-    let session = await login(base, device, bridge.email, String(password))
-    if (session.res.status === 404) {
-      const fresh = await findVersion()
-      if (fresh && fresh !== version) {
-        version = fresh
-        base = `${HOST}${version}/`
-        session = await login(base, device, bridge.email, String(password))
-      }
-    }
-    if ((version && version !== cfg.version) || device !== cfg.device) {
-      cfg.version = version
-      cfg.device = device
-      await svc.from('mgmt_bridge').update({ config: cfg }).eq('building_id', buildingId)
-    }
+    const conn = await connect(svc, buildingId, bridge, cfg)
+    if (!conn) return json({ error: 'לא נשמרה סיסמה' }, 400)
+    const { base, session } = conn
 
     if (action === 'test') {
       // deno-lint-ignore no-explicit-any

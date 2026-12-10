@@ -4,7 +4,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { toast, toastError } from '@/lib/toast'
-import { Loader2, Send, Check } from 'lucide-react'
+import { mgmtReportedDone } from '@/lib/issueStatus'
+import { Loader2, Send, Check, RefreshCw } from 'lucide-react'
 
 // Temporary bridge to the management company's own system (DARIMPO). The
 // committee member's login is saved on the server; the browser only ever sends
@@ -129,6 +130,60 @@ export function MgmtForwardSettings({ buildingId }) {
 }
 
 /** On one issue: pass it to the management company, once, after a short confirmation. */
+// Where the management company stands on a fault that was passed to it. Read
+// back twice a day, and on demand here. It never closes the issue: when they
+// say it is handled, the committee still decides.
+// Their three states, as their screen orders them; 2 or a handling date = handled.
+const THEIR_STATE = { 0: 'פתוחה', 1: 'בטיפול', 2: 'טופלה' }
+const day = (iso) => new Date(iso).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric' })
+
+function MgmtState({ issue, sentRef }) {
+  const [fresh, setFresh] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const ref = sentRef ?? issue.mgmt_ref ?? issue.mgmtRef
+  const cur = fresh || {
+    mgmt_status: issue.mgmt_status ?? issue.mgmtStatus,
+    mgmt_resolved_at: issue.mgmt_resolved_at ?? issue.mgmtResolvedAt,
+    mgmt_done_note: issue.mgmt_done_note ?? issue.mgmtDoneNote,
+    mgmt_synced_at: issue.mgmt_synced_at ?? issue.mgmtSyncedAt,
+  }
+  const done = mgmtReportedDone(cur)
+  const known = cur.mgmt_status !== null && cur.mgmt_status !== undefined
+
+  const refresh = async () => {
+    setBusy(true)
+    const r = await call({ action: 'sync', issueId: issue.id })
+    setBusy(false)
+    if (r.error) { toastError(r.error); return }
+    if (r.issue) setFresh(r.issue)
+    toast('המצב אצל חברת הניהול עודכן')
+  }
+
+  return (
+    <div className="basis-full rounded-md border border-[var(--border)] px-3 py-2 text-[13px] space-y-1">
+      <div className="flex items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
+          <Check className="h-3.5 w-3.5" /> הועברה לחברת הניהול{ref ? ` · ${ref}` : ''}
+        </span>
+        <Button variant="outline" size="sm" onClick={refresh} disabled={busy}>
+          {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />} רענן מחברת הניהול
+        </Button>
+      </div>
+      {done ? (
+        <p className="font-bold text-[var(--text-primary)]">
+          חברת הניהול דיווחה שטופל{cur.mgmt_resolved_at ? ` ב-${day(cur.mgmt_resolved_at)}` : ''}. ממתין לאישור הוועד.
+        </p>
+      ) : known ? (
+        <p>אצל חברת הניהול: {THEIR_STATE[cur.mgmt_status] || `מצב ${cur.mgmt_status}`}</p>
+      ) : (
+        <p className="text-[var(--text-muted)]">המצב אצל חברת הניהול עוד לא נקרא.</p>
+      )}
+      {cur.mgmt_done_note && <p className="text-[var(--text-secondary)]">מה נעשה: {cur.mgmt_done_note}</p>}
+      {cur.mgmt_synced_at && <p className="text-[11px] text-[var(--text-muted)]">נבדק לאחרונה {new Date(cur.mgmt_synced_at).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })}</p>}
+    </div>
+  )
+}
+
 export function MgmtForwardButton({ issue, buildingId }) {
   const [open, setOpen] = useState(false)
   const [st, setSt] = useState(null)
@@ -139,12 +194,7 @@ export function MgmtForwardButton({ issue, buildingId }) {
 
   const forwardedAt = issue.mgmt_forwarded_at ?? issue.mgmtForwardedAt
   if (forwardedAt || sentRef !== undefined) {
-    const ref = sentRef ?? issue.mgmt_ref ?? issue.mgmtRef
-    return (
-      <span className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] px-2.5 py-1 text-[13px] text-[var(--text-secondary)]">
-        <Check className="h-3.5 w-3.5" /> הועברה לחברת הניהול{ref ? ` · ${ref}` : ''}
-      </span>
-    )
+    return <MgmtState issue={issue} sentRef={sentRef} />
   }
 
   const start = async () => {

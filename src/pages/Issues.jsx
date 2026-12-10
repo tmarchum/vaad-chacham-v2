@@ -27,6 +27,7 @@ import { sendOrOpen, isWhatsappSystemEnabled, systemSendWhatsapp } from '@/lib/w
 import { notifyIssueStatus, notifyIssueOpened, notifyIssueDispatch, describeIssueNotified } from '@/lib/notify'
 import { useAuth } from '@/hooks/useAuth'
 import { MgmtForwardButton } from '@/components/issues/MgmtForward'
+import { mgmtReportedDone } from '@/lib/issueStatus'
 import {
   loadServiceConfig, loadPunchBalance, punchesFor, isOffHours, punchRules,
   loadBuildingBilling, loadPriceLists, partLineTotal,
@@ -129,9 +130,12 @@ const isDone = (s) => DONE_BUCKETS.has(bucketOf(s))
 // An issue a committee member passed to the building's management company reads
 // as theirs on every screen until it is done, whatever its fine status.
 const withMgmt = (iss) => !!(iss.mgmt_forwarded_at ?? iss.mgmtForwardedAt) && !isDone(iss.status)
-const statusInfo = (iss) => (withMgmt(iss)
-  ? { ...BUCKET_MAP.in_progress, label: 'בטיפול חברת הניהול' }
-  : bucketInfo(iss.status))
+const statusInfo = (iss) => {
+  if (!withMgmt(iss)) return bucketInfo(iss.status)
+  // They say it is done; it stays open here until the committee confirms.
+  if (mgmtReportedDone(iss)) return { ...BUCKET_MAP.awaiting_payment, label: 'דווח שטופל · ממתין לאישור הוועד' }
+  return { ...BUCKET_MAP.in_progress, label: 'בטיפול חברת הניהול' }
+}
 
 // Which set of actions an issue offers.
 //

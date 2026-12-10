@@ -35,3 +35,12 @@ export const ISSUE_STATUS_LABELS = {
 }
 
 export const issueStatusLabel = (s) => ISSUE_STATUS_LABELS[s] || s
+
+// The management company says a fault we passed to it is handled: a handling
+// date, or the last of its three states. The issue itself stays open here
+// until the committee confirms.
+export function mgmtReportedDone(issue) {
+  const resolved = issue.mgmt_resolved_at ?? issue.mgmtResolvedAt
+  const st = issue.mgmt_status ?? issue.mgmtStatus
+  return !!resolved || (st !== null && st !== undefined && Number(st) === 2)
+}
