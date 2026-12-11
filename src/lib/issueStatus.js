@@ -25,7 +25,7 @@ export const isOpenIssueStatus = (s) => !DONE_ISSUE_STATUSES.has(s)
 
 // Committee-facing bucket labels (mirrors Issues.jsx STATUS_BUCKETS).
 export const ISSUE_STATUS_LABELS = {
-  reported: 'חדשה', pending_committee: 'חדשה', acknowledged: 'חדשה',
+  reported: 'חדשה', pending_committee: 'חדשה', acknowledged: 'בטיפול',
   new: 'חדשה', open: 'חדשה',
   approved_for_quotes: 'בטיפול', quoted: 'בטיפול', approved: 'בטיפול',
   scheduled: 'בטיפול', in_progress: 'בטיפול',

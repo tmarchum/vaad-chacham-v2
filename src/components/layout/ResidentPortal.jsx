@@ -39,7 +39,7 @@ const ISSUE_STATUS_MAP = {
   open:              { label: 'התקבלה', color: 'text-amber-600',   bg: 'bg-amber-50' },
   new:               { label: 'התקבלה', color: 'text-amber-600',   bg: 'bg-amber-50' },
   pending_committee: { label: 'התקבלה', color: 'text-amber-600',   bg: 'bg-amber-50' },
-  acknowledged:      { label: 'התקבלה', color: 'text-amber-600',   bg: 'bg-amber-50' },
+  acknowledged:      { label: 'בטיפול', color: 'text-blue-600',    bg: 'bg-blue-50' },
   approved_for_quotes: { label: 'בטיפול', color: 'text-blue-600',  bg: 'bg-blue-50' },
   quoted:            { label: 'בטיפול',  color: 'text-blue-600',    bg: 'bg-blue-50' },
   approved:          { label: 'בטיפול',  color: 'text-blue-600',    bg: 'bg-blue-50' },

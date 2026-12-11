@@ -88,8 +88,10 @@ const STATUS_BUCKETS = [
 ]
 const BUCKET_MAP = Object.fromEntries(STATUS_BUCKETS.map((b) => [b.key, b]))
 const STATUS_TO_BUCKET = {
-  reported: 'new', pending_committee: 'new', acknowledged: 'new', new: 'new', open: 'new',
-  approved_for_quotes: 'in_progress', quoted: 'in_progress', approved: 'in_progress',
+  // 'acknowledged' is written by every first act on an issue (taken by ועד1,
+  // sent to a handyman, acknowledged by hand), so it already reads as handled.
+  reported: 'new', pending_committee: 'new', new: 'new', open: 'new',
+  acknowledged: 'in_progress', approved_for_quotes: 'in_progress', quoted: 'in_progress', approved: 'in_progress',
   scheduled: 'in_progress', in_progress: 'in_progress',
   completed: 'awaiting_payment', awaiting_payment: 'awaiting_payment',
   closed: 'closed', resolved: 'closed',

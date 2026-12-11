@@ -523,7 +523,7 @@ function MaintenanceTab({ issues, period, buildingId, customFrom, customTo, peri
   function statusBadge(status) {
     // Collapsed to the same five committee-facing buckets used on the Issues board.
     const BUCKET = {
-      reported: 'new', open: 'new', pending_committee: 'new', acknowledged: 'new', new: 'new',
+      reported: 'new', open: 'new', pending_committee: 'new', acknowledged: 'in_progress', new: 'new',
       approved_for_quotes: 'in_progress', quoted: 'in_progress', approved: 'in_progress',
       scheduled: 'in_progress', in_progress: 'in_progress',
       completed: 'awaiting_payment', awaiting_payment: 'awaiting_payment',
