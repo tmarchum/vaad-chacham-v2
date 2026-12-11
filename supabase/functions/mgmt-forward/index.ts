@@ -300,11 +300,11 @@ Deno.serve(async (req) => {
         surname = ((rs || []).find((r: Any) => r.is_primary) || (rs || [])[0])?.last_name || ''
       }
       const description = [
-        issue.title,
+        // Their lists show only the start of the text, so our number leads.
+        `פנייה ${issue.ticket_no} בוועד1: ${issue.title}`,
         issue.description && issue.description !== issue.title ? issue.description : '',
         unitNo ? `דווח על ידי דירה ${unitNo}${surname ? ` (${surname})` : ''}.` : '',
         issue.photo_url ? `תמונה: ${issue.photo_url}` : '',
-        `פנייה ${issue.ticket_no} בוועד1.`,
       ].filter(Boolean).join('\n')
 
       // A fault report there is a "service call": the building, where in it
