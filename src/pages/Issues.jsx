@@ -472,6 +472,19 @@ const inQuoteRound = (iss) => iss.handler_kind === 'vendor' && ['acknowledged', 
 const awaitingDate = (iss) => iss.handler === 'management' && iss.handler_kind === 'vendor'
   && iss.stage === 'awaiting_assignment' && !!iss.vendor_name
 
+/**
+ * An open issue nobody handles, in a status the legacy buttons do not cover
+ * (an old 'quoted' with no quote round). Its window used to open with no
+ * action at all; it gets the triage choices instead.
+ */
+function orphaned(iss, svc) {
+  if (!svc?.ready || iss.handler || flowFor(iss, svc) !== 'legacy') return false
+  const s = iss.status
+  if (isDone(s) || ['reported', 'approved', 'scheduled', 'in_progress', 'completed'].includes(s)) return false
+  if (svc.isAdmin && (s === 'acknowledged' || (!iss.vendor_name && s === 'quoted'))) return false
+  return true
+}
+
 function nextAction(iss, svc) {
   const s = iss.status
   const flow = flowFor(iss, svc)
@@ -2229,7 +2242,7 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
               {/* What to do next comes first: it used to sit under every detail row, below the fold. */}
               <div className="flex flex-wrap gap-2 py-2">
                 {/* One button per step. The AI analysis runs by itself when the issue opens. */}
-                {flowFor(iss, svc) === 'triage' && (
+                {(flowFor(iss, svc) === 'triage' || orphaned(iss, svc)) && (
                   <>
                     <Button size="sm" onClick={() => { handleTransfer(iss); setDetailIssue(null) }}>
                       <ArrowRight className="h-3.5 w-3.5" /> ועד1 תטפל
