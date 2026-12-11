@@ -412,7 +412,10 @@ const IssueCard = React.memo(function IssueCard({
           </div>
           <Badge variant={status.variant}>{status.label}</Badge>
         </div>
-        <h3 className="text-[14px] font-semibold text-[var(--text-primary)] mb-2 line-clamp-2">{iss.title}</h3>
+        <h3 className="text-[14px] font-semibold text-[var(--text-primary)] mb-2 line-clamp-2">
+          {(iss.ticket_no ?? iss.ticketNo) && <span className="text-[var(--primary)] font-bold num-tabular">#{iss.ticket_no ?? iss.ticketNo} </span>}
+          {iss.title}
+        </h3>
         {iss.description && <p className="text-[12px] text-[var(--text-muted)] line-clamp-2 mb-3">{iss.description}</p>}
         <div className="flex items-center gap-3 mb-3">
           {slaBadge}
@@ -2176,6 +2179,7 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
           const issueQuotes = quotesByIssue[iss.id] || []
           return (
             <>
+              <DetailRow label="מספר פנייה" value={(iss.ticket_no ?? iss.ticketNo) ? `#${iss.ticket_no ?? iss.ticketNo}` : null} />
               <DetailRow label="בניין" value={buildingMap[iss.buildingId]?.name} />
               <DetailRow label="דירה" value={getUnitDisplay(iss.unitId || iss.reportedBy)} />
               <DetailRow label="קטגוריה" value={iss.category} />
