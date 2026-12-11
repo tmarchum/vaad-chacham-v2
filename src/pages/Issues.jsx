@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback, useEffect } from 'react'
+import React, { useState, useRef, useMemo, useCallback, useEffect } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { supabase } from '@/lib/supabase'
 import { callVaadAgent } from '@/lib/vaadAgent'
@@ -627,6 +627,10 @@ function Issues() {
   // pills were redundant and are gone.
   const buildingFilter = 'all'
   const [statusFilter, setStatusFilter] = useState('all')
+  // A summary tile pressed at the top: the list shows exactly the issues that
+  // tile counts ('open' | 'urgent' | 'quotes'), on top of the other filters.
+  const [tile, setTile] = useState(null)
+  const listRef = useRef(null)
   const [priorityFilter, setPriorityFilter] = useState('all')
   const [vendorFilter, setVendorFilter] = useState('all')
   const [quoteFilter, setQuoteFilter] = useState('all')
@@ -827,6 +831,13 @@ function Issues() {
   )
 
   // Filtering
+  const pickTile = (key) => {
+    // The closing-time tile has no list of its own; it opens the closed ones.
+    if (key === 'closed') { setTile(null); setStatusFilter('closed') }
+    else { setStatusFilter('all'); setTile((t) => (t === key ? null : key)) }
+    setTimeout(() => listRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50)
+  }
+
   const filtered = useMemo(() => {
     let result = allIssues
 
@@ -835,6 +846,13 @@ function Issues() {
     }
     if (statusFilter !== 'all') {
       result = result.filter((iss) => bucketOf(iss.status) === statusFilter)
+    }
+    if (tile === 'open') {
+      result = result.filter((iss) => isOpenIssueStatus(iss.status))
+    } else if (tile === 'urgent') {
+      result = result.filter((iss) => isOpenIssueStatus(iss.status) && (iss.priority === 'urgent' || iss.priority === 'high'))
+    } else if (tile === 'quotes') {
+      result = result.filter((iss) => (quotesByIssue[iss.id] || []).some((q) => q.status === 'pending'))
     }
     if (priorityFilter !== 'all') {
       result = result.filter((iss) => iss.priority === priorityFilter)
@@ -876,7 +894,7 @@ function Issues() {
     })
 
     return result
-  }, [allIssues, buildingFilter, statusFilter, priorityFilter, vendorFilter, quoteFilter, dateFrom, dateTo, search, quotesByIssue])
+  }, [allIssues, buildingFilter, statusFilter, tile, priorityFilter, vendorFilter, quoteFilter, dateFrom, dateTo, search, quotesByIssue])
 
   // Summary stats
   const stats = useMemo(() => {
@@ -2009,26 +2027,34 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
 
       {/* KPI cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <StatCard
+        <button type="button" className="text-start w-full [&>*]:h-full" onClick={() => pickTile('open')}>
+        <StatCard className={tile === 'open' ? 'ring-2 ring-[var(--primary)]' : ''}
           label="פניות פתוחות" icon={ClipboardList} color="blue" value={String(stats.open)}
           note={<span className="px-2 py-0.5 rounded-full bg-[var(--surface-container)] text-[var(--primary-dark)]">{stats.inProgress} בטיפול • {stats.open - stats.inProgress} ממתינות</span>}
           progress={stats.open ? Math.round((stats.inProgress / stats.open) * 100) : 0}
         />
-        <StatCard
+        </button>
+        <button type="button" className="text-start w-full [&>*]:h-full" onClick={() => pickTile('urgent')}>
+        <StatCard className={tile === 'urgent' ? 'ring-2 ring-[var(--primary)]' : ''}
           label="דחופות / בטיפול חירום" icon={ShieldAlert} color={stats.urgent ? 'red' : 'emerald'} value={String(stats.urgent)}
           note={stats.urgent ? <span className="px-2 py-0.5 rounded-full bg-[var(--danger-light)] text-[var(--danger)]">● דורש תשומת לב מיידית</span> : null}
           sub={stats.overdue ? `${stats.overdue} באיחור` : 'אין פניות באיחור'}
         />
-        <StatCard
+        </button>
+        <button type="button" className="text-start w-full [&>*]:h-full" onClick={() => pickTile('quotes')}>
+        <StatCard className={tile === 'quotes' ? 'ring-2 ring-[var(--primary)]' : ''}
           label="ממתינות להצעת מחיר" icon={FileText} color="amber" value={String(stats.pendingQuotes)}
           note={stats.repliedQuotes ? <span className="px-2 py-0.5 rounded-full bg-[var(--warning-light)] text-[var(--warning)]">{stats.repliedQuotes} הצעות התקבלו</span> : null}
           sub="הצעות שנשלחו לספקים וטרם נענו"
         />
+        </button>
+        <button type="button" className="text-start w-full [&>*]:h-full" onClick={() => pickTile('closed')}>
         <StatCard
           label="זמן סגירה ממוצע" icon={Timer} color="emerald"
           value={avgResolutionDays !== null ? `${avgResolutionDays} ימים` : '—'}
           sub={avgResolutionDays !== null ? 'מדיווח ועד סגירה' : 'אין עדיין פניות סגורות'}
         />
+        </button>
       </div>
 
       {/* Filter card */}
@@ -2040,7 +2066,7 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
               ...STATUS_BUCKETS.map((b) => ({ key: b.key, label: b.label, count: bucketCounts[b.key] })),
             ]}
             activeTab={statusFilter}
-            onChange={setStatusFilter}
+            onChange={(k) => { setTile(null); setStatusFilter(k) }}
           />
           <div className="flex items-center gap-1 p-1 rounded-[var(--radius)] bg-[var(--surface-secondary)] border border-[var(--border)] self-start">
             <button onClick={() => setViewMode('list')} title="טבלה" className={`p-1.5 rounded ${viewMode === 'list' ? 'bg-[var(--surface)] text-[var(--primary)] shadow-[var(--shadow)]' : 'text-[var(--text-muted)]'}`}><LayoutList className="h-4 w-4" /></button>
@@ -2061,6 +2087,15 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
           <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className={selCls} title="מתאריך" />
           <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className={selCls} title="עד תאריך" />
         </div>
+      </div>
+
+      <div ref={listRef} className="scroll-mt-20">
+        {tile && (
+          <button type="button" onClick={() => setTile(null)}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface-container)] px-3 py-1 text-[13px] font-semibold text-[var(--primary)]">
+            מוצגות: {{ open: 'פניות פתוחות', urgent: 'דחופות', quotes: 'ממתינות להצעת מחיר' }[tile]} ({filtered.length}) <X className="h-3.5 w-3.5" />
+          </button>
+        )}
       </div>
 
       {/* Ledger / Kanban */}
