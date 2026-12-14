@@ -27,7 +27,7 @@ export function monthRange(first, last) {
   return out
 }
 
-/** The charged period of a building: first month with payments → last month with payments (not past `today`). */
+/** Fallback for a building with no bank feed: first month with payments → last month with payments (not past `today`). */
 export function chargedMonths(payments, today = new Date()) {
   const now = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`
   const months = (payments || [])
@@ -36,6 +36,12 @@ export function chargedMonths(payments, today = new Date()) {
     .filter(m => m <= now)
   if (!months.length) return []
   return monthRange(months.reduce((a, b) => (a < b ? a : b)), months.reduce((a, b) => (a > b ? a : b)))
+}
+
+/** The charged period of a building with a bank feed: first → last month of the feed, not past `today`. */
+export function feedPeriod(first, last, today = new Date()) {
+  const now = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`
+  return monthRange(first, last < now ? last : now)
 }
 
 /**
@@ -108,7 +114,18 @@ export async function syncCollectionCases(building) {
     .in('unit_id', units.map(x => x.id))
   if (rErr) throw rErr
 
-  const months = chargedMonths(p.data)
+  // The charged period is what the bank feed covers. Payment records cannot
+  // set it: one filed under an earlier year or a month ahead would stretch
+  // the period and put every unit in debt. Without a feed, fall back to them.
+  const feedMonth = async (ascending) => {
+    const { data, error } = await supabase.from('bank_transactions').select('month')
+      .eq('building_id', building.id).gt('credit', 0).not('month', 'is', null)
+      .order('month', { ascending }).limit(1)
+    if (error) throw error
+    return data?.[0]?.month || null
+  }
+  const [feedFirst, feedLast] = await Promise.all([feedMonth(true), feedMonth(false)])
+  const months = feedFirst && feedLast ? feedPeriod(feedFirst, feedLast) : chargedMonths(p.data)
   const payByUnit = {}
   for (const row of p.data || []) (payByUnit[row.unit_id] ||= []).push(row)
   const primary = {}

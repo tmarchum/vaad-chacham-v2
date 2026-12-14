@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 
 vi.mock('@/lib/supabase', () => ({ supabase: {} }))
 
-import { unitDebt, chargedMonths, monthRange } from './collectionBalance'
+import { unitDebt, chargedMonths, monthRange, feedPeriod } from './collectionBalance'
 
 const M = monthRange('2026-01', '2026-11')
 const pay = (month, amount, status = 'paid') => ({ month, amount, status })
@@ -20,7 +20,19 @@ describe('chargedMonths', () => {
   })
 })
 
+describe('feedPeriod', () => {
+  it('is the feed range, capped at today', () => {
+    expect(feedPeriod('2026-01', '2026-03', new Date(2026, 1, 10))).toEqual(['2026-01', '2026-02'])
+  })
+})
+
 describe('unitDebt', () => {
+  it('money filed under an earlier year does not count, and does not stretch the period', () => {
+    // 1,965 in January of which 1,395 settled the last quarter of the year before
+    const ps = [pay('2025-10', 465), pay('2025-11', 465), pay('2025-12', 465), pay('2026-01', 570), pay('2026-04', 1710), pay('2026-07', 1120)]
+    expect(unitDebt(570, ps, M).debt).toBe(2870)
+  })
+
   it('a unit that pays every month owes nothing', () => {
     expect(unitDebt(515, M.map(m => pay(m, 515)), M).debt).toBe(0)
   })
