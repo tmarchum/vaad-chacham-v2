@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect, useCallback } from 'react'
 import { useCollection, useBuildingContext } from '@/hooks/useStore'
+import { syncCollectionCases } from '@/lib/collectionBalance'
 import { useAuth } from '@/hooks/useAuth'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -156,6 +157,11 @@ export default function BankTransactions() {
     })
   }, [units, transactions, allPayments, selectedBuilding, monthKey, residentMap])
 
+  // A match changes what a unit has paid, so the collection cases follow it.
+  // Never blocks or fails the match itself; sends nothing to anyone.
+  const resyncCases = () => syncCollectionCases(selectedBuilding)
+    .catch(e => console.error('collection cases sync', e))
+
   // Sync payment record — totalPaid is passed directly to avoid stale closure
   const syncPayment = async (unitId, month, totalPaid) => {
     const unit = units.find(u => u.id === unitId)
@@ -304,6 +310,7 @@ export default function BankTransactions() {
     for (const [month, total] of Object.entries(creditsByMonth)) {
       await syncPayment(unitId, month, total)
     }
+    await resyncCases()
   }
 
   // Ignore a transaction
@@ -341,6 +348,7 @@ export default function BankTransactions() {
     for (const [month, total] of Object.entries(creditsByMonth)) {
       await syncPayment(unitId, month, total)
     }
+    await resyncCases()
   }
 
   // Approve ALL pending suggestions in one click — marks them matched and
@@ -375,6 +383,7 @@ export default function BankTransactions() {
       const [unitId, month] = key.split('|')
       if (affectedUnits.has(unitId)) await syncPayment(unitId, month, total)
     }
+    await resyncCases()
     await refresh()
     toast(`אושרו ${pending.length} שיוכים ✓`)
   }
@@ -401,6 +410,7 @@ export default function BankTransactions() {
       ).reduce((s, t) => s + (Number(t.credit) || 0), 0)
       await refresh()
       await syncPayment(unitId, monthKey, remaining)
+      await resyncCases()
     } else {
       await refresh()
     }
@@ -533,6 +543,7 @@ export default function BankTransactions() {
     for (const [unitId, byMonth] of Object.entries(creditsByUnit)) {
       for (const [month, total] of Object.entries(byMonth)) await syncPayment(unitId, month, total)
     }
+    if (matched) await resyncCases()
 
     const msg = matched || suggested
       ? `שויכו ${matched} אוטומטית${byRule ? ` (${byRule} לפי כללים נלמדים)` : ''}${suggested ? `, ${suggested} הצעות לאישור` : ''}`

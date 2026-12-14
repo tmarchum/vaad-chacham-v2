@@ -3,7 +3,8 @@ import { useCollection, useRealtimeCollection, useBuildingContext } from '@/hook
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { formatCurrency, calcUnitFee, sortByUnitNumber } from '@/lib/utils'
+import { formatCurrency, sortByUnitNumber } from '@/lib/utils'
+import { syncCollectionCases } from '@/lib/collectionBalance'
 import { waLink } from '@/lib/phone'
 import { PageHeader } from '@/components/common/PageHeader'
 import { StatCard } from '@/components/common/StatCard'
@@ -70,15 +71,6 @@ const EMPTY_CASE = {
   escalation_level: 'none', notes: '', status: 'open',
 }
 
-// Escalation level by number of unpaid months (deterministic)
-function escalationForMonths(months) {
-  if (months >= 6) return 'legal_action'
-  if (months >= 3) return 'legal_warning'
-  if (months >= 2) return 'warning'
-  if (months >= 1) return 'reminder'
-  return 'none'
-}
-
 const EMPTY_PAYMENT = {
   payment_amount: '', payment_date: new Date().toISOString().slice(0, 10),
   payment_method: 'transfer',
@@ -91,12 +83,11 @@ export default function CollectionCases() {
   // Building-scoped SERVER-SIDE; unselected building yields [].
   const scope = { building_id: selectedBuilding?.id }
   const {
-    data: allCases, isLoading, create, update, remove,
+    data: allCases, isLoading, create, update, remove, refresh: refreshCases,
   } = useRealtimeCollection('collectionCases', scope)
   const { data: allNotifications } = useCollection('notificationLog', scope)
   const { data: allUnits } = useCollection('units', scope)
   const { data: allResidents } = useCollection('residents')
-  const { data: allPayments } = useCollection('payments', scope)
   const { update: updateBuilding } = useCollection('buildings')
   // Audit trail of the kill switch (written by a DB trigger, admin-readable).
   const { data: toggleAudit } = useCollection('settingsAudit')
@@ -114,62 +105,17 @@ export default function CollectionCases() {
     })) return
     setRecomputing(true)
     try {
-      const payByUnit = {}
-      allPayments.forEach(p => {
-        const uid = p.unit_id || p.unitId
-        if (!uid) return
-        ;(payByUnit[uid] ||= []).push(p)
-      })
-      // Who to contact, per unit. A case created without these is a debt with
-      // nobody attached to it — the dunning views and every reminder read
-      // these denormalised columns, not the units table.
-      const primaryByUnit = {}
-      for (const r of allResidents || []) {
-        if (r.archived) continue
-        const uid = r.unit_id || r.unitId
-        if (!uid) continue
-        if (r.is_primary || !primaryByUnit[uid]) primaryByUnit[uid] = r
-      }
-
-      let opened = 0, closed = 0
-      for (const u of allUnits) {
-        const ups = payByUnit[u.id] || []
-        const debtRecords = ups.filter(p => ['unpaid', 'overdue', 'partial'].includes(p.status))
-        const expectedFee = calcUnitFee(u, selectedBuilding)
-        // Debt = sum of the actual charge for each unpaid month (record amount, or the
-        // computed fee if the record has none). Paid months contribute nothing.
-        const debt = debtRecords.reduce((s, p) => s + (Number(p.amount) > 0 ? Number(p.amount) : expectedFee), 0)
-        const months = debtRecords.length
-        const existing = allCases.find(c => (c.unit_id || c.unitId) === u.id && c.status !== 'closed')
-
-        if (months > 0 && debt > 0) {
-          const r = primaryByUnit[u.id]
-          const payload = {
-            building_id: selectedBuilding.id, unit_id: u.id,
-            unit_number: u.number ?? null,
-            // Family name only — a debt is the household's, and these cases are
-            // printed and exported.
-            resident_name: (r?.last_name || '').trim() || null,
-            resident_email: r?.email || null,
-            resident_phone: r?.phone || null,
-            total_debt: debt, months_overdue: months,
-            escalation_level: escalationForMonths(months), status: 'open',
-          }
-          if (existing) await update(existing.id, payload)
-          else { await create(payload); opened++ }
-        } else if (existing) {
-          await update(existing.id, { total_debt: 0, months_overdue: 0, status: 'closed', auto_closed: true })
-          closed++
-        }
-      }
-      toast(`חושב לפי תשלומים בפועל — ${opened} נפתחו, ${closed} נסגרו`)
+      // Total paid against total charged, read fresh from the database.
+      const { opened, closed, updated } = await syncCollectionCases(selectedBuilding)
+      await refreshCases?.()
+      toast(`חושב לפי תשלומים בפועל — ${opened} נפתחו, ${updated} עודכנו, ${closed} נסגרו`)
     } catch (e) {
       console.error('recompute error', e)
       toastError('שגיאה בחישוב תיקי הגבייה')
     } finally {
       setRecomputing(false)
     }
-  }, [selectedBuilding, allUnits, allPayments, allCases, allResidents, create, update, confirm])
+  }, [selectedBuilding, confirm, refreshCases])
 
   // ── Notifications toggle ──────────────────────────────────────────────────
   // Source of truth: selectedBuilding.collection_notifications_enabled (Supabase)
