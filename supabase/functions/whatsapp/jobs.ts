@@ -806,6 +806,7 @@ export async function sweepQuotes(ctx: JobCtx) {
   const ids = (liveIssues || []).map((x) => String(x.id))
   const out: Record<string, unknown>[] = []
   for (const id of ids) out.push({ issueId: id, ...(await pickBest(ctx, id, true)) })
+  const repliesTold = await tellReplies(ctx)
   const alerted = await alertUnansweredQuestions(ctx)
   const auto = await autoTakeIssues(ctx)
   const closedNotified = await notifyClosed(ctx)
@@ -813,7 +814,7 @@ export async function sweepQuotes(ctx: JobCtx) {
   const vendorsReminded = await remindVendors(ctx)
   const coordinationReminded = await remindCoordination(ctx)
   const tasksReminded = await remindTasks(ctx)
-  return { ok: true, issues: ids.length, results: out, questionsAlerted: alerted, autoTaken: auto, closedNotified, reminded, vendorsReminded, coordinationReminded, tasksReminded }
+  return { ok: true, issues: ids.length, results: out, repliesTold, questionsAlerted: alerted, autoTaken: auto, closedNotified, reminded, vendorsReminded, coordinationReminded, tasksReminded }
 }
 
 // ── ועד1 coordinates the chosen vendor ──────────────────────────────────────
@@ -1014,22 +1015,48 @@ export async function handleVisitButton(ctx: JobCtx, from: string, payload: stri
 
 /**
  * A building's own contractor answering about an issue the committee passed to
- * it. Kept on the issue, where the committee sees it; nothing is sent. Without
+ * it. Kept on the issue, and told to the member in charge by tellReplies. Without
  * this, "מאשר" (the message asks for exactly that) was read as joining ועד1's pool.
  */
 export async function recordContractorReply(ctx: JobCtx, text: string, vendor: Record<string, any>) {
   if (/הסר אותי|תסיר/.test(text)) return false
   const name = String(vendor.name || '')
-  const { data } = await ctx.svc.from('issues').select('id, vendor_id, vendor_name, vendor_reply')
+  const { data } = await ctx.svc.from('issues').select('id, vendor_id, vendor_name, vendor_reply, vendor_reply_pending')
     .eq('handler', 'committee').eq('handler_kind', 'contractor').eq('stage', 'sent_to_vendor')
     .not('status', 'in', `(${DONE.join(',')})`)
     .gte('handled_at', new Date(Date.now() - 14 * 86400000).toISOString())
     .order('handled_at', { ascending: false }).limit(100)
   const iss = (data || []).find((i) => i.vendor_id === vendor.id || i.vendor_name === name)
   if (!iss) return false
-  const all = [iss.vendor_reply, text].filter(Boolean).join('\n').slice(-1000)
-  await ctx.svc.from('issues').update({ vendor_reply: all, vendor_reply_at: new Date().toISOString() }).eq('id', iss.id)
+  const add = (was: string | null) => [was, text].filter(Boolean).join('\n').slice(-1000)
+  await ctx.svc.from('issues').update({ vendor_reply: add(iss.vendor_reply), vendor_reply_pending: add(iss.vendor_reply_pending),
+    vendor_reply_at: new Date().toISOString() }).eq('id', iss.id)
   return true
+}
+
+/**
+ * The contractor's answer, to the committee member in charge. From the scheduler
+ * and only once the contractor stopped typing, so three short messages in a row
+ * arrive as one. Changes nothing on the issue: the committee decides.
+ */
+async function tellReplies(ctx: JobCtx) {
+  if (!ctx.ready) return 0
+  const { data: rows } = await ctx.svc.from('issues').select(ISSUE_COLS + ', vendor_reply_pending, vendor_reply_at')
+    .not('building_id', 'in', await dormantList(ctx)).not('vendor_reply_pending', 'is', null)
+    .not('status', 'in', `(${DONE.join(',')})`)
+    .lte('vendor_reply_at', new Date(Date.now() - REPLY_QUIET_MIN * 60000).toISOString()).limit(30)
+  let sent = 0
+  for (const i of rows || []) {
+    // Claimed by the time of the last message: one that came in meanwhile waits for the next run.
+    const { data: mine } = await ctx.svc.from('issues').update({ vendor_reply_pending: null })
+      .eq('id', i.id).eq('vendor_reply_at', i.vendor_reply_at).not('vendor_reply_pending', 'is', null).select('id').maybeSingle()
+    if (!mine) continue
+    const who = i.vendor_name || 'הספק'
+    const said = String(i.vendor_reply_pending).slice(0, 500)
+    sent += await tellCommittee(ctx, i, `שלום, כאן ועד1.\n${who} ענה על הפנייה *${whatOf(i)}*:\n${said}\n\nהפנייה נשארת פתוחה עד שתסגרו אותה באפליקציה.`,
+      `${who} ענה: ${said}`, `תשובת ספק: ${whatOf(i)}`)
+  }
+  return sent
 }
 
 /** Tell the committee something (no buttons). Free text only inside the 24h window; else the app shows it. */
@@ -1048,6 +1075,7 @@ async function notifyCommittee(ctx: JobCtx, iss: Record<string, any>, text: stri
 
 const URGENT_WAIT_MIN = 60        // an emergency the committee did not decide on → one reminder
 const HIGH_WAIT_MIN = 240         // "דחוף" the committee did not decide on → one reminder
+const REPLY_QUIET_MIN = 2        // a contractor's answer waits for the rest of it
 const REMIND_DAYS = 7             // an issue the committee took on, still open
 const ROUTE_GRACE_MIN = 3         // the trigger is the fast path; the scheduler catches what it missed
 

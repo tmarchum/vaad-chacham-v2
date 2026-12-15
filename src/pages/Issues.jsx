@@ -1616,7 +1616,7 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
     const fresh = !iss.handler
     const saved = await update(iss.id, {
       handler: 'committee', handler_kind: 'contractor', stage: 'sent_to_vendor', status: 'in_progress',
-      vendor_id: vendor.id, vendor_name: vendor.name, vendor_reply: null, vendor_reply_at: null, handled_at: new Date().toISOString(),
+      vendor_id: vendor.id, vendor_name: vendor.name, vendor_reply: null, vendor_reply_pending: null, vendor_reply_at: null, handled_at: new Date().toISOString(),
     }, { silent: true })
     if (saved && fresh) notifyIssueStatus(iss.id, 'acknowledged')
     return saved
