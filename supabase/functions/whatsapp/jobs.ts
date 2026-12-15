@@ -72,7 +72,7 @@ export function parseAmount(text: string): number | null {
   return n >= 20 && n <= 2_000_000 ? Math.round(n * 100) / 100 : null
 }
 
-async function windowOpen(svc: SupabaseClient, to: string) {
+export async function windowOpen(svc: SupabaseClient, to: string) {
   const since = new Date(Date.now() - 23.5 * 3600 * 1000).toISOString()
   const { data } = await svc.from('notification_log').select('id')
     .eq('channel', 'whatsapp_in').eq('recipient', to).gte('created_at', since).limit(1)
@@ -130,7 +130,7 @@ const availText = (q: Record<string, any>) =>
   q.available_by ? (q.available_when || `עד ${ilDay(new Date(q.available_by))}`) : (q.available_when || '')
 
 /** Is this phone a committee member of the building (or ועד1 admin)? */
-async function isCommitteePhone(svc: SupabaseClient, buildingId: string, phone: string) {
+export async function isCommitteePhone(svc: SupabaseClient, buildingId: string, phone: string) {
   const t = String(phone || '').replace(/\D/g, '').slice(-9)
   if (t.length < 9) return null
   const { data: rows } = await svc.from('unit_residents')

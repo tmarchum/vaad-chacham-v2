@@ -35,6 +35,7 @@ import {
   awardQuote, closeQuotes, committeeChoice, handleBestQuoteButton, handleCommitteeAnswer, handleOfferButton, handleOfferText, takeIssue,
   pickBest, sendJobOffers, sweepQuotes, routeNewIssue, vaad1Decide, handleVaad1Button, handleReminderButton, handleVisitButton, jobScheduled, taskAction, handleTaskButton, recordContractorReply, type JobCtx,
 } from './jobs.ts'
+import { handleBookingButton, sweepBookings, tellBooking } from './bookings.ts'
 
 const PROVIDER = 'whatsapp_cloud'
 const MANUAL_CONFIRM_TEMPLATES = new Set(['resident_payment_reminder'])
@@ -123,6 +124,7 @@ async function loadConfig(svc: SupabaseClient) {
 const TEMPLATE_BUTTONS: Record<string, string[]> = {
   committee_issue_decision: ['ועד1 תטפל', 'הוועד יטפל'],
   committee_issue_reminder: ['טופל', 'עדיין בטיפול'],
+  committee_booking_request: ['אישור', 'דחייה'],
 }
 
 function graphBase(integ: Integ | null) {
@@ -389,6 +391,11 @@ async function handleInbound(svc: SupabaseClient, integ: Integ | null, token: st
     await handleReminderButton(jobCtx(svc, integ, token), from, payload)
     return
   }
+  // A room booking: "bk:<bookingId>:ok|no".
+  if (payload.startsWith('bk:')) {
+    await handleBookingButton(jobCtx(svc, integ, token), from, payload)
+    return
+  }
   // A recurring task's reminder: "rt:<taskId>:vendor|quotes|done".
   if (payload.startsWith('rt:')) {
     await handleTaskButton(jobCtx(svc, integ, token), from, payload)
@@ -610,16 +617,19 @@ Deno.serve(async (req: Request) => {
       const sweepSecret = Deno.env.get('SWEEP_SECRET') || ''
       if (!sweepSecret || !timingSafeEqual(req.headers.get('x-sweep-secret') || '', sweepSecret)) return json({ error: 'unauthorized' }, 401)
       const { integ: si, sec: ss } = await loadConfig(svc)
-      return json(await sweepQuotes(jobCtx(svc, si, ss?.api_token || null)))
+      const ctx = jobCtx(svc, si, ss?.api_token || null)
+      const swept = await sweepQuotes(ctx)
+      return json({ ...swept, bookingsTold: await sweepBookings(ctx) })
     }
 
     // ── A new issue (DB trigger trg_route_issue): route it by its category.
     // The internal secret the analyze-issue trigger uses; nothing else. ──
-    if (body.action === 'issue-route') {
+    if (body.action === 'issue-route' || body.action === 'booking-new') {
       const provided = (req.headers.get('x-internal-secret') || '').trim()
       const { data: isec } = await svc.from('messaging_secrets').select('api_token').eq('provider', 'edge-internal').maybeSingle()
       if (!provided || !isec?.api_token || !timingSafeEqual(provided, isec.api_token)) return json({ error: 'unauthorized' }, 401)
       const { integ: ri, sec: rs } = await loadConfig(svc)
+      if (body.action === 'booking-new') return json(await tellBooking(jobCtx(svc, ri, rs?.api_token || null), String(body.bookingId || '')))
       return json(await routeNewIssue(jobCtx(svc, ri, rs?.api_token || null), String(body.issueId || '')))
     }
 

@@ -117,7 +117,7 @@ async function sendGmail(to: string, subject: string, html: string): Promise<voi
 // a resident JWT can never pick an arbitrary recipient or body.
 
 const SLOT_LABELS: Record<string, string> = {
-  morning: 'בוקר', evening: 'ערב', full_day: 'שבת מלאה',
+  morning: 'בוקר', evening: 'ערב', full_day: 'שבת מלאה', motzash: 'מוצ"ש',
 }
 const ils = (n: number) =>
   new Intl.NumberFormat('he-IL', { style: 'currency', currency: 'ILS', maximumFractionDigits: 0 }).format(n || 0)

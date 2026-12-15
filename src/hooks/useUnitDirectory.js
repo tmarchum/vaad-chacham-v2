@@ -24,7 +24,7 @@ function fetchDirectory(buildingId) {
   const p = (async () => {
     const { data, error } = await supabase
       .from('units')
-      .select('id, number, floor, building_id, custom_fields, unit_residents(unit_id, last_name, phone, email, is_primary, resident_type)')
+      .select('id, number, floor, building_id, board_member, custom_fields, unit_residents(id, unit_id, last_name, phone, email, is_primary, resident_type)')
       .eq('building_id', buildingId)
       .eq('unit_residents.archived', false)
     if (error) throw error
@@ -88,6 +88,8 @@ export function useUnitDirectory(buildingId) {
         name,            // family name — the household's display name
         family: name,     // explicit alias, for call sites that read better
         lastName: name,
+        residentId: r?.id || null,
+        boardMember: !!u.board_member,
         phone: r?.phone || '',
         email: r?.email || '',
         label: `דירה ${u.number}${name ? ` — ${name}` : ''}`,

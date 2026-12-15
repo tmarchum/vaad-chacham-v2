@@ -119,6 +119,9 @@ export default function RoomBooking() {
   const dir = useUnitDirectory(selectedBuilding?.id)
   const buildingUnits = dir.units
   const residentMap = dir.byId
+  // Who may be put in charge of a room: the primary resident of each committee flat.
+  const managerOptions = useMemo(() => buildingUnits.filter(u => u.boardMember && u.residentId && u.phone)
+    .map(u => ({ value: u.residentId, label: u.label })), [buildingUnits])
 
   // A booking belongs to a flat, not to a person: "דירה 26 — מתתיה". Guests are
   // the only case with a free-text name, because they are not in the directory.
@@ -647,7 +650,7 @@ export default function RoomBooking() {
     if (resource === 'new') {
       setResourceForm({
         name: '', description: '', price_morning: 0, price_evening: 0, price_full_day: 0, price_motzash: 0,
-        payment_url: '', max_advance_days: 30, residents_only: true, notify_email: '',
+        payment_url: '', max_advance_days: 30, residents_only: true, notify_email: '', manager_resident_id: '',
         custom_questions: [], rental_terms: '', approval_message: '',
       })
     } else {
@@ -671,6 +674,7 @@ export default function RoomBooking() {
         max_advance_days: Number(resourceForm.max_advance_days) || 30,
         residents_only: resourceForm.residents_only !== false,
         notify_email: resourceForm.notify_email || '',
+        manager_resident_id: resourceForm.manager_resident_id || null,
         custom_questions: resourceForm.custom_questions || [],
         rental_terms: resourceForm.rental_terms || '',
         approval_message: resourceForm.approval_message || '',
@@ -1113,6 +1117,7 @@ export default function RoomBooking() {
                   <ul className="space-y-1 num-tabular">
                     <li>• הזמנה עד {selectedResource.max_advance_days || 30} ימים מראש</li>
                     <li>• {selectedResource.residents_only ? 'פתוח לדיירי הבניין בלבד' : 'פתוח גם לאורחים חיצוניים'}</li>
+                    <li>• אחראי על החדר: {managerOptions.find(o => o.value === selectedResource.manager_resident_id)?.label || 'כל חברי הוועד'}</li>
                     {selectedResource.notify_email && <li>• התראות לנציג: {selectedResource.notify_email}</li>}
                     {selectedResource.payment_url && <li>• תשלום בקישור חיצוני (PayBox / Bit)</li>}
                   </ul>
@@ -1349,6 +1354,11 @@ export default function RoomBooking() {
               <FormField label="ימים מראש (מקסימום)" type="number" value={resourceForm.max_advance_days ?? 30} onChange={(e) => setResourceForm(f => ({ ...f, max_advance_days: e.target.value }))} />
               <FormBool label="דיירים בלבד?" value={resourceForm.residents_only} onChange={(e) => setResourceForm(f => ({ ...f, residents_only: e.target.value }))} />
             </div>
+
+            <FormSelect label="אחראי על החדר" value={resourceForm.manager_resident_id || ''}
+              onChange={(e) => setResourceForm(f => ({ ...f, manager_resident_id: e.target.value }))}
+              options={[{ value: '', label: 'כל חברי הוועד' }, ...managerOptions]} />
+            <p className="text-[11px] text-[var(--text-muted)] -mt-2">מקבל כל בקשת שריון בוואטסאפ, עם כפתורי אישור ודחייה.</p>
 
             <FormField label="אימייל נציג ועד (לאישור והתראות)" value={resourceForm.notify_email || ''} onChange={(e) => setResourceForm(f => ({ ...f, notify_email: e.target.value }))} placeholder="vaad@building.co.il" />
 
