@@ -265,6 +265,14 @@ export default function RoomBooking() {
     } catch { /* ignore */ }
   }
 
+  // The booker hears the answer on WhatsApp too. A failure never blocks the decision itself.
+  const whatsappBooker = async (bk) => {
+    try {
+      const { data } = await supabase.functions.invoke('whatsapp', { body: { action: 'booking-decided', bookingId: bk.id } })
+      return !!data?.sent
+    } catch { return false }
+  }
+
   const HEBREW_DAYS = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת']
 
   const buildEmailHtml = (resource, booking, statusMessage, { showPayment = false, unitNumber = '', approvalLink = '', approvalNotes = '', buildingName = '' } = {}) => {
@@ -445,7 +453,8 @@ export default function RoomBooking() {
         sendEmail(bk.booker_email, `${bldNameA} — שריון מאושר: ${selectedResource?.name}`, html)
       }
       setApproveDialog(null)
-      toast('השריון אושר')
+      const sent = await whatsappBooker(bk)
+      toast(sent ? 'השריון אושר, והדייר קיבל וואטסאפ' : 'השריון אושר')
     } catch (err) {
       console.error('Approve failed:', err)
       toastError(`שגיאה באישור: ${err.message}`)
@@ -468,7 +477,8 @@ export default function RoomBooking() {
         sendEmail(selectedResource.notify_email, `${bldNameR} — שריון נדחה: ${selectedResource?.name}`,
           buildEmailHtml(selectedResource, bk, `השריון של ${bookerLabel(bk)} נדחה.`, { unitNumber: unitNumR, buildingName: bldNameR }))
       }
-      toast('השריון נדחה — המשבצת שוחררה')
+      const sent = await whatsappBooker(bk)
+      toast(sent ? 'השריון נדחה — המשבצת שוחררה, והדייר קיבל וואטסאפ' : 'השריון נדחה — המשבצת שוחררה')
     } catch (err) {
       console.error('Reject failed:', err)
       toastError(`שגיאה בדחייה: ${err.message}`)

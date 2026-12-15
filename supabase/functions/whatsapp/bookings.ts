@@ -111,23 +111,38 @@ async function decide(ctx: JobCtx, id: string, yes: boolean, from: string): Prom
     + (yes && Number(bk.price) > 0 ? '\nאת קבלת התשלום מסמנים באפליקציה.' : '') }
 }
 
+const bookerName = (bk: Row) => (bk.is_guest ? String(bk.booker_name || 'אורח') : bk.booker_name ? `משפחת ${bk.booker_name}` : 'דייר/ת')
+
+/** The answer to the booker's own phone, by the approved template. */
+async function writeBooker(ctx: JobCtx, bk: Row, yes: boolean, roomName: string) {
+  const { data: t } = await ctx.svc.from('message_templates').select('*').eq('key', 'resident_booking_status').maybeSingle()
+  const to = mobile(ctx, bk.booker_phone)
+  if (!ctx.ready || !to || t?.meta_status !== 'APPROVED' || t.active === false) return false
+  const vars = [bookerName(bk), roomName, bookingWhen(bk), yes ? 'אושרה' : 'נדחתה'].map(ctx.cleanParam)
+  const s = await ctx.send({ messaging_product: 'whatsapp', to, type: 'template', template: { name: t.meta_name, language: { code: t.language || 'he' },
+    components: [{ type: 'body', parameters: vars.map((text) => ({ type: 'text', text })) }] } })
+  await ctx.log({ recipient: to, audience: 'resident', building_id: bk.building_id, template_key: t.key, subject: `שריון ${yes ? 'אושר' : 'נדחה'}: ${roomName}`,
+    body: ctx.render(t.body, vars), status: s.ok ? 'sent' : 'failed', delivery_status: s.ok ? 'sent' : null, external_id: s.wamid, error_message: s.error })
+  return s.ok
+}
+
+/** Approved or declined in the app, which sends the email itself: WhatsApp only. Only to the committee's own building. */
+export async function bookingDecided(ctx: JobCtx, id: string, allowed: (buildingId: string) => Promise<boolean>) {
+  const { data: bk } = await ctx.svc.from('bookings').select(COLS).eq('id', id).maybeSingle()
+  if (!bk) return { ok: false, error: 'not_found' }
+  if (!(await allowed(bk.building_id))) return { ok: false, error: 'forbidden' }
+  if (await buildingInactive(ctx.svc, bk.building_id)) return { ok: false, error: 'building_inactive' }
+  if (!['approved', 'rejected'].includes(bk.status)) return { ok: false, error: 'not_decided' }
+  const { data: room } = await ctx.svc.from('booking_resources').select('name').eq('id', bk.resource_id).maybeSingle()
+  return { ok: true, sent: await writeBooker(ctx, bk, bk.status === 'approved', room?.name || 'החדר') }
+}
+
 /** The booker: WhatsApp with the answer, and the email with the room's instructions. */
 async function tellBooker(ctx: JobCtx, bk: Row, yes: boolean) {
   const { data: room } = await ctx.svc.from('booking_resources').select('name, approval_message').eq('id', bk.resource_id).maybeSingle()
   const { data: b } = await ctx.svc.from('buildings').select('name').eq('id', bk.building_id).maybeSingle()
-  const { data: t } = await ctx.svc.from('message_templates').select('*').eq('key', 'resident_booking_status').maybeSingle()
-  const name = bk.is_guest ? String(bk.booker_name || 'אורח') : bk.booker_name ? `משפחת ${bk.booker_name}` : 'דייר/ת'
-  const roomName = room?.name || 'החדר', when = bookingWhen(bk)
-  let told = false
-  const to = mobile(ctx, bk.booker_phone)
-  if (ctx.ready && to && t?.meta_status === 'APPROVED' && t.active !== false) {
-    const vars = [name, roomName, when, yes ? 'אושרה' : 'נדחתה'].map(ctx.cleanParam)
-    const s = await ctx.send({ messaging_product: 'whatsapp', to, type: 'template', template: { name: t.meta_name, language: { code: t.language || 'he' },
-      components: [{ type: 'body', parameters: vars.map((text) => ({ type: 'text', text })) }] } })
-    await ctx.log({ recipient: to, audience: 'resident', building_id: bk.building_id, template_key: t.key, subject: `שריון ${yes ? 'אושר' : 'נדחה'}: ${roomName}`,
-      body: ctx.render(t.body, vars), status: s.ok ? 'sent' : 'failed', delivery_status: s.ok ? 'sent' : null, external_id: s.wamid, error_message: s.error })
-    told = s.ok
-  }
+  const name = bookerName(bk), roomName = room?.name || 'החדר', when = bookingWhen(bk)
+  let told = await writeBooker(ctx, bk, yes, roomName)
   const url = Deno.env.get('SUPABASE_URL'), key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
   if (bk.booker_email && url && key) {
     const esc = (x: unknown) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string))

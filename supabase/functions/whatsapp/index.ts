@@ -35,7 +35,7 @@ import {
   awardQuote, closeQuotes, committeeChoice, handleBestQuoteButton, handleCommitteeAnswer, handleOfferButton, handleOfferText, takeIssue,
   pickBest, sendJobOffers, sweepQuotes, routeNewIssue, vaad1Decide, handleVaad1Button, handleReminderButton, handleVisitButton, jobScheduled, taskAction, handleTaskButton, recordContractorReply, type JobCtx,
 } from './jobs.ts'
-import { handleBookingButton, sweepBookings, tellBooking } from './bookings.ts'
+import { bookingDecided, handleBookingButton, sweepBookings, tellBooking } from './bookings.ts'
 
 const PROVIDER = 'whatsapp_cloud'
 const MANUAL_CONFIRM_TEMPLATES = new Set(['resident_payment_reminder'])
@@ -880,6 +880,10 @@ Deno.serve(async (req: Request) => {
 
     // ── A recurring task: send it to its vendor, ask for quotes, or mark it
     // done (the committee of that building, from the app) ──────────────────
+    if (action === 'booking-decided') {
+      return json(await bookingDecided(jobCtx(svc, integ, token), String(body.bookingId || ''),
+        async (b) => isAdmin || (await callerBuildings(svc, uid)).has(b)))
+    }
     if (action === 'task-action') {
       const mode = String(body.mode || '')
       if (!['vendor', 'quotes', 'done'].includes(mode)) return json({ ok: false, text: 'פעולה לא מוכרת.' }, 400)
