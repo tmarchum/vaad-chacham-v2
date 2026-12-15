@@ -24,6 +24,7 @@
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { rankVendorsForIssue, QUOTE_FANOUT, vendorGreeting } from '../_shared/vendorMatch.js'
 import { decideHandling, isDiagnosis, isUrgent, routeFor } from '../_shared/handling.js'
+import { decisionReminderDue, openReminderDue, isReminderTime } from '../_shared/issueTiming.js'
 import { taskIssueCategory, taskLeadDays } from '../_shared/tradeGroups.js'
 import { buildingInactive, inactiveBuildingIds, primaryPerUnit } from '../_shared/mod.ts'
 
@@ -809,12 +810,14 @@ export async function sweepQuotes(ctx: JobCtx) {
   const repliesTold = await tellReplies(ctx)
   const alerted = await alertUnansweredQuestions(ctx)
   const auto = await autoTakeIssues(ctx)
+  const openedTold = await sweepOpened(ctx)
   const closedNotified = await notifyClosed(ctx)
+  const mgmtDoneTold = await tellMgmtDone(ctx)
   const reminded = await remindCommittee(ctx)
   const vendorsReminded = await remindVendors(ctx)
   const coordinationReminded = await remindCoordination(ctx)
   const tasksReminded = await remindTasks(ctx)
-  return { ok: true, issues: ids.length, results: out, repliesTold, questionsAlerted: alerted, autoTaken: auto, closedNotified, reminded, vendorsReminded, coordinationReminded, tasksReminded }
+  return { ok: true, issues: ids.length, results: out, repliesTold, questionsAlerted: alerted, autoTaken: auto, openedTold, closedNotified, mgmtDoneTold, reminded, vendorsReminded, coordinationReminded, tasksReminded }
 }
 
 // ── ועד1 coordinates the chosen vendor ──────────────────────────────────────
@@ -1054,7 +1057,7 @@ async function tellReplies(ctx: JobCtx) {
     const who = i.vendor_name || 'הספק'
     const said = String(i.vendor_reply_pending).slice(0, 500)
     sent += await tellCommittee(ctx, i, `שלום, כאן ועד1.\n${who} ענה על הפנייה *${whatOf(i)}*:\n${said}\n\nהפנייה נשארת פתוחה עד שתסגרו אותה באפליקציה.`,
-      `${who} ענה: ${said}`, `תשובת ספק: ${whatOf(i)}`)
+      `${who} ענה: ${said}`, `תשובת ספק: ${whatOf(i)}`, undefined, updateTpl(i, `${who} ענה: ${said}`))
   }
   return sent
 }
@@ -1073,14 +1076,11 @@ async function notifyCommittee(ctx: JobCtx, iss: Record<string, any>, text: stri
   return sent
 }
 
-const URGENT_WAIT_MIN = 60        // an emergency the committee did not decide on → one reminder
-const HIGH_WAIT_MIN = 240         // "דחוף" the committee did not decide on → one reminder
 const REPLY_QUIET_MIN = 2        // a contractor's answer waits for the rest of it
-const REMIND_DAYS = 7             // an issue the committee took on, still open
 const ROUTE_GRACE_MIN = 3         // the trigger is the fast path; the scheduler catches what it missed
 
 const whatOf = (iss: Record<string, any>) => `${iss.ticket_no ? `#${iss.ticket_no} ` : ''}${iss.title}`
-const ISSUE_COLS = 'id, title, description, category, priority, status, handler, handler_kind, stage, building_id, unit_id, assigned_to, ticket_no, vendor_name, routed_at, route, vaad1_suggestion'
+const ISSUE_COLS = 'id, title, description, category, priority, status, handler, handler_kind, stage, building_id, unit_id, assigned_to, ticket_no, vendor_name, routed_at, route, vaad1_suggestion, created_at'
 
 /**
  * Phones that receive ועד1's decision buttons. billing_settings.vaad1_decision_phone
@@ -1113,7 +1113,20 @@ async function sendButtons(ctx: JobCtx, to: string, text: string, buttons: [stri
  * or `alt`, a template of the message's own (with its quick-reply buttons),
  * once Meta has approved it.
  */
-type AltTpl = { key: string; vars: (greet: string, building: string) => string[]; ids: string[] }
+type AltTpl = { key: string; vars: (greet: string, building: string, flat: string) => string[]; ids: string[] }
+const withFlat = (what: string, flat: string) => (flat ? `${what} (דירה ${flat})` : what)
+/** A new issue, or one still waiting: the approved wording that carries the two decision buttons. */
+const decisionTpl = (iss: Record<string, any>): AltTpl => {
+  const more = String(iss.description || '').trim().slice(0, 200)
+  return { key: 'committee_issue_decision', ids: [`issue:${iss.id}:vaad1`, `issue:${iss.id}:self`],
+    vars: (_g, b, flat) => [b, `${isUrgent(iss.priority) ? 'דחוף — ' : ''}${withFlat(whatOf(iss), flat)}${more ? ` — ${more}` : ''}`,
+      String(Math.max(0, Math.floor((Date.now() - new Date(iss.created_at).getTime()) / 86400000)))] }
+}
+/** Wordings of their own for a reminder and for news; used once Meta approves them. */
+const reminderTpl = (iss: Record<string, any>, line: string): AltTpl => ({ key: 'committee_issue_reminder',
+  ids: [`cr:${iss.id}:done`, `cr:${iss.id}:open`], vars: (g, b, flat) => [g, b, withFlat(whatOf(iss), flat), line] })
+const updateTpl = (iss: Record<string, any>, line: string): AltTpl => ({ key: 'committee_issue_update',
+  ids: [], vars: (g, b, flat) => [g, b, withFlat(whatOf(iss), flat), line] })
 async function tellCommittee(ctx: JobCtx, iss: Record<string, any>, text: string, line: string, subject: string, buttons?: [string, string][], alt?: AltTpl) {
   if (!ctx.ready) return 0
   const { data: b } = await ctx.svc.from('buildings').select('name').eq('id', iss.building_id).maybeSingle()
@@ -1144,7 +1157,7 @@ async function tellCommittee(ctx: JobCtx, iss: Record<string, any>, text: string
       const me = (m || []).find((r) => ctx.toE164(String(r.phone || '')) === to)
       const greet = me?.last_name ? `משפחת ${me.last_name}` : 'חבר ועד'
       const use = own || tpl
-      const vars = (own ? alt!.vars(greet, b?.name || 'הבניין') : [greet, b?.name || 'הבניין', iss.category || 'כללי',
+      const vars = (own ? alt!.vars(greet, b?.name || 'הבניין', flat) : [greet, b?.name || 'הבניין', iss.category || 'כללי',
         `${whatOf(iss)} — ${line}`, flat || '—']).map(ctx.cleanParam)
       body = ctx.render(use.body, vars)
       payload = { messaging_product: 'whatsapp', to, type: 'template', template: { name: use.meta_name, language: { code: use.language || 'he' },
@@ -1161,6 +1174,56 @@ async function tellCommittee(ctx: JobCtx, iss: Record<string, any>, text: string
   return sent
 }
 
+// ── The resident hears it was received ──────────────────────────────────────
+/**
+ * Once, from the server: it used to depend on the resident's phone staying on
+ * the page. WhatsApp, or email when there is no mobile or WhatsApp refused.
+ */
+async function tellOpened(ctx: JobCtx, issueId: string) {
+  const { data: i } = await ctx.svc.from('issues').update({ opened_notified_at: new Date().toISOString() })
+    .eq('id', issueId).is('opened_notified_at', null).select('id, title, ticket_no, unit_id, building_id').maybeSingle()
+  if (!i?.unit_id) return false
+  const { data: t } = await ctx.svc.from('message_templates').select('*').eq('key', 'resident_issue_opened').maybeSingle()
+  const { data: b } = await ctx.svc.from('buildings').select('name').eq('id', i.building_id).maybeSingle()
+  const sent = await writeResident(ctx, t, i, `הפנייה התקבלה: ${String(i.title).slice(0, 120)}`,
+    (who) => [who, String(i.title || ''), String(i.ticket_no || '—'), b?.name || 'הבניין'])
+  if (sent) return true
+  const url = Deno.env.get('SUPABASE_URL'), key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+  if (!url || !key) return false
+  const res = await fetch(`${url}/functions/v1/send-notification`, {
+    method: 'POST', headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ template: 'issue_opened', issueId: i.id, only: ['reporter'] }),
+  }).catch(() => null)
+  return !!res?.ok
+}
+
+/** What the opening trigger missed, within the hour. */
+async function sweepOpened(ctx: JobCtx) {
+  const { data: rows } = await ctx.svc.from('issues').select('id').not('building_id', 'in', await dormantList(ctx))
+    .is('opened_notified_at', null).not('unit_id', 'is', null).not('status', 'in', `(${DONE.join(',')})`)
+    .gte('created_at', new Date(Date.now() - 3600000).toISOString())
+    .lte('created_at', new Date(Date.now() - ROUTE_GRACE_MIN * 60000).toISOString()).limit(20)
+  let sent = 0
+  for (const i of rows || []) if (await tellOpened(ctx, i.id)) sent++
+  return sent
+}
+
+/** One approved template to the flat's primary resident on WhatsApp. False when it did not go. */
+async function writeResident(ctx: JobCtx, t: Record<string, any> | null, i: Record<string, any>, subject: string, vars: (who: string) => string[]) {
+  if (!ctx.ready || !i.unit_id || t?.meta_status !== 'APPROVED' || t?.active === false) return false
+  const { data: residents } = await ctx.svc.from('unit_residents').select('last_name, phone, is_primary').eq('unit_id', i.unit_id).eq('archived', false)
+  const r = (residents || []).find((x) => x.is_primary && x.phone) || (residents || []).find((x) => x.phone)
+  const to = ctx.toE164(String(r?.phone || ''))
+  if (!to || !/^9725\d{8}$/.test(to)) return false
+  const values = vars(r?.last_name ? `משפחת ${r.last_name}` : 'דייר/ת').map(ctx.cleanParam)
+  const s = await ctx.send({ messaging_product: 'whatsapp', to, type: 'template', template: { name: t!.meta_name, language: { code: t!.language || 'he' },
+    components: [{ type: 'body', parameters: values.map((x) => ({ type: 'text', text: x })) }] } })
+  await ctx.log({ recipient: to, audience: 'resident', building_id: i.building_id, template_key: t!.key,
+    subject, body: ctx.render(t!.body, values),
+    status: s.ok ? 'sent' : 'failed', delivery_status: s.ok ? 'sent' : null, external_id: s.wamid, error_message: s.error })
+  return s.ok
+}
+
 // ── Opening route ───────────────────────────────────────────────────────────
 /**
  * A new issue, once: by its category's route in the building.
@@ -1175,6 +1238,7 @@ export async function routeNewIssue(ctx: JobCtx, issueId: string) {
   const iss = claimed
   if (DONE.includes(iss.status)) return { ok: true, state: 'closed' }
   if (await buildingInactive(ctx.svc, iss.building_id)) return { ok: true, state: 'building_inactive' }
+  await tellOpened(ctx, iss.id)
   const { data: rule } = iss.category ? await ctx.svc.from('issue_routing_rules').select('route, vendor_name, notify_email, active')
     .eq('building_id', iss.building_id).eq('category', iss.category).maybeSingle() : { data: null }
   const { data: b } = await ctx.svc.from('buildings').select('name, street, house_number, city, handling_mode').eq('id', iss.building_id).maybeSingle()
@@ -1192,7 +1256,7 @@ export async function routeNewIssue(ctx: JobCtx, issueId: string) {
     const how = await dispatchContractor(ctx, iss, b, vendorName, rule?.notify_email || null)
     const line = `נותבה אוטומטית ל${vendorName}, הספק הקבוע של הבניין (${how}).`
     await tellCommittee(ctx, iss, `שלום, כאן ועד1.\nנפתחה פנייה: *${what}*\n${line}\nכשהטיפול מסתיים, סמנו אותה כטופלה באפליקציה.`,
-      line, `נותבה לספק קבוע: ${what}`)
+      line, `נותבה לספק קבוע: ${what}`, undefined, updateTpl(iss, line))
     await emailAdmins(ctx.svc, `נותבה לספק הקבוע: ${what}`, [`${b?.name || ''} · ${iss.category || ''}`, line], iss.building_id)
     return { ok: true, state: 'vendor', vendor: vendorName, how }
   }
@@ -1200,19 +1264,18 @@ export async function routeNewIssue(ctx: JobCtx, issueId: string) {
   if (route === 'vaad1') {
     const r = await askVaad1(ctx, iss, 'route')
     await tellCommittee(ctx, iss, `שלום, כאן ועד1.\nנפתחה פנייה: *${what}*\nועד1 מטפלת בה — ${r.committeeLine}`,
-      `ועד1 מטפלת: ${r.committeeLine}`, `ועד1 מטפלת: ${what}`)
+      `ועד1 מטפלת: ${r.committeeLine}`, `ועד1 מטפלת: ${what}`, undefined, updateTpl(iss, `ועד1 מטפלת: ${r.committeeLine}`))
     return { ok: true, state: 'vaad1', suggestion: r.suggestion }
   }
 
   // committee: the decision buttons, now.
-  const urgentNote = iss.priority === 'urgent' ? '\n⚠️ הדייר סימן אותה כחירום.'
-    : iss.priority === 'high' ? '\nהדייר סימן אותה כדחופה.' : ''
+  const urgentNote = isUrgent(iss.priority) ? '\n⚠️ פנייה דחופה.' : ''
   const text = `שלום, כאן ועד1.\nנפתחה פנייה ב${b?.name || 'בניין'}:\n*${what}*${iss.description ? `\n${String(iss.description).slice(0, 300)}` : ''}${urgentNote}\n\n`
     + `ועד1 תטפל: אנחנו מחליטים אם לשלוח את איש האחזקה שלנו או לבקש הצעות מספקים. הצעת ספק מגיעה אליכם לאישור לפני כל הזמנה.\n`
     + `הוועד יטפל: אתם מטפלים בעצמכם וסוגרים את הפנייה באפליקציה.\n`
     + `לעריכת הפנייה לפני ההחלטה: ${APP}/issues`
   const sent = await tellCommittee(ctx, iss, text, 'ממתינה להחלטת הוועד באפליקציה: ועד1 תטפל או הוועד יטפל.', `להחלטת הוועד: ${what}`,
-    [['ועד1 תטפל', `issue:${iss.id}:vaad1`], ['הוועד יטפל', `issue:${iss.id}:self`]])
+    [['ועד1 תטפל', `issue:${iss.id}:vaad1`], ['הוועד יטפל', `issue:${iss.id}:self`]], decisionTpl(iss))
   return { ok: true, state: 'committee', sent }
 }
 
@@ -1230,7 +1293,7 @@ async function dispatchContractor(ctx: JobCtx, iss: Record<string, any>, b: Reco
     const link = briefLink(ib?.brief_token || null)
     const contact = await committeeContact(ctx, iss)
     if (t?.meta_status === 'APPROVED') {
-      const vars = [vendorGreeting(v), addressOf(b), `${iss.priority === 'urgent' ? 'חירום — ' : ''}${[iss.title, iss.description].filter(Boolean).join(' — ')}${link ? ` | פרטים ותמונות: ${link}` : ''}`, contact].map(ctx.cleanParam)
+      const vars = [vendorGreeting(v), addressOf(b), `${isUrgent(iss.priority) ? 'דחוף — ' : ''}${[iss.title, iss.description].filter(Boolean).join(' — ')}${link ? ` | פרטים ותמונות: ${link}` : ''}`, contact].map(ctx.cleanParam)
       const r = await ctx.send({ messaging_product: 'whatsapp', to, type: 'template', template: { name: t.meta_name, language: { code: t.language || 'he' },
         components: [{ type: 'body', parameters: vars.map((x) => ({ type: 'text', text: x })) }] } })
       await ctx.log({ recipient: to, audience: 'vendor', vendor_id: v.id, building_id: iss.building_id, template_key: 'vendor_issue_dispatch',
@@ -1278,7 +1341,7 @@ async function askVaad1(ctx: JobCtx, iss: Record<string, any>, why: 'route' | 'c
   const { data: b } = await ctx.svc.from('buildings').select('name').eq('id', iss.building_id).maybeSingle()
   const why_he = why === 'route' ? 'התחום מנותב לוועד1' : 'הוועד ביקש שוועד1 תטפל'
   const text = `ועד1 — החלטה נדרשת (${why_he})\n${b?.name || ''}: *${whatOf(iss)}*${iss.description ? `\n${String(iss.description).slice(0, 300)}` : ''}\n`
-    + `${iss.category ? `תחום: ${iss.category}\n` : ''}${urgent ? `הדייר סימן אותה ${iss.priority === 'urgent' ? 'כחירום' : 'כדחופה'}. שום דבר לא יוצא עד שתחליט.\n` : ''}`
+    + `${iss.category ? `תחום: ${iss.category}\n` : ''}${urgent ? `הפנייה דחופה. שום דבר לא יוצא עד שתחליט.\n` : ''}`
     + `המלצה: ${SUGGEST_LABEL[suggestion]}.`
   let sent = 0
   for (const to of await adminPhones(ctx)) {
@@ -1305,7 +1368,7 @@ export async function vaad1Decide(ctx: JobCtx, issueId: string, mode: 'handyman'
   const r = await executeHandling(ctx, iss.id, mode)
   const lead = by === 'timeout' ? 'לא התקבלה החלטה בזמן, אז יצא לפי ההמלצה. ' : ''
   await tellCommittee(ctx, iss, r.text, r.text.replace(/^✅ /, ''), `ועד1 החליטה: ${whatOf(iss)}`,
-    r.ok ? undefined : [['הוועד יטפל', `issue:${iss.id}:self`]])
+    r.ok ? undefined : [['הוועד יטפל', `issue:${iss.id}:self`]], updateTpl(iss, r.text.replace(/^✅ /, '')))
   if (by === 'timeout') await emailAdmins(ctx.svc, `יצא לפי ההמלצה (${SUGGEST_LABEL[mode]}): ${iss.title}`, [lead + r.text], iss.building_id)
   return { ok: r.ok, text: `${lead}${r.text}` }
 }
@@ -1376,7 +1439,7 @@ async function executeHandling(ctx: JobCtx, issueId: string, mode: string): Prom
 }
 
 // ── Scheduler pieces ────────────────────────────────────────────────────────
-/** What the opening trigger missed, and one reminder for an urgent issue nobody decided on. */
+/** What the opening trigger missed, and reminders about issues nobody decided on. */
 async function autoTakeIssues(ctx: JobCtx) {
   const now = Date.now()
   const open = `(${DONE.join(',')})`
@@ -1388,27 +1451,24 @@ async function autoTakeIssues(ctx: JobCtx) {
     .gte('created_at', new Date(now - 86400000).toISOString()).limit(20)
   for (const i of missed || []) out.push({ issueId: i.id, reason: 'route', ...(await routeNewIssue(ctx, i.id)) })
 
-  // 2. The committee did not decide on an urgent issue: one reminder, an
-  //    emergency after an hour and "דחוף" after four. How urgent it is was the
-  //    resident's word and the decision is the committee's, so nothing is taken
-  //    over or sent out here — neither to ועד1 nor to the handyman.
-  for (const [prio, wait] of [['urgent', URGENT_WAIT_MIN], ['high', HIGH_WAIT_MIN]] as const) {
-    const { data: rows } = await ctx.svc.from('issues').select('id').not('building_id', 'in', await dormantList(ctx))
-      .is('handler', null).is('urgent_reminded_at', null).is('auto_taken_at', null).eq('priority', prio).not('status', 'in', open)
-      .lte('created_at', new Date(now - wait * 60000).toISOString())
-      .gte('created_at', new Date(now - 86400000).toISOString()).limit(20)   // an old forgotten one is not urgent now
-    for (const i of rows || []) {
-      const { data: claimed } = await ctx.svc.from('issues').update({ urgent_reminded_at: new Date().toISOString() })
-        .eq('id', i.id).is('urgent_reminded_at', null).is('handler', null).select(ISSUE_COLS).maybeSingle()
-      if (!claimed) continue
-      const what = whatOf(claimed)
-      const label = prio === 'urgent' ? 'כחירום' : 'כדחופה'
-      const sent = await tellCommittee(ctx, claimed,
-        `שלום, כאן ועד1.\nתזכורת: הפנייה *${what}* טרם טופלה. הדייר סימן אותה ${label}.\nההחלטה אצל הוועד, ושום דבר לא יוצא בלעדיכם.`,
-        `טרם טופלה. הדייר סימן אותה ${label}, והיא ממתינה להחלטת הוועד.`, `תזכורת דחוף לוועד: ${what}`,
-        [['ועד1 תטפל', `issue:${claimed.id}:vaad1`], ['הוועד יטפל', `issue:${claimed.id}:self`]])
-      out.push({ issueId: i.id, reason: `${prio}_reminder`, sent })
-    }
+  // 2. Nobody decided: urgent after an hour and then daily, regular after two
+  //    days and then weekly (_shared/issueTiming.js). The decision is the
+  //    committee's, so nothing is taken over or sent out here.
+  const { data: rows } = await ctx.svc.from('issues').select(ISSUE_COLS + ', urgent_reminded_at').not('building_id', 'in', await dormantList(ctx))
+    .is('handler', null).is('auto_taken_at', null).not('status', 'in', open)
+    .lte('created_at', new Date(now - 3600000).toISOString()).order('created_at').limit(200)
+  for (const i of (rows || []) as Record<string, any>[]) {
+    if (!decisionReminderDue(i)) continue
+    const claim = ctx.svc.from('issues').update({ urgent_reminded_at: new Date().toISOString() }).eq('id', i.id).is('handler', null)
+    const { data: mine } = await (i.urgent_reminded_at ? claim.eq('urgent_reminded_at', i.urgent_reminded_at) : claim.is('urgent_reminded_at', null))
+      .select('id').maybeSingle()
+    if (!mine) continue
+    const what = whatOf(i), urgent = isUrgent(i.priority)
+    const sent = await tellCommittee(ctx, i,
+      `שלום, כאן ועד1.\nתזכורת: הפנייה${urgent ? ' הדחופה' : ''} *${what}* ממתינה להחלטת הוועד.\nשום דבר לא יוצא בלעדיכם.`,
+      `תזכורת: ${urgent ? 'פנייה דחופה, ' : ''}ממתינה להחלטת הוועד.`, `תזכורת להחלטת הוועד: ${what}`,
+      [['ועד1 תטפל', `issue:${i.id}:vaad1`], ['הוועד יטפל', `issue:${i.id}:self`]], decisionTpl(i))
+    out.push({ issueId: i.id, reason: 'decision_reminder', sent })
   }
   return out
 }
@@ -1416,7 +1476,7 @@ async function autoTakeIssues(ctx: JobCtx) {
 /** The resident who reported it hears on WhatsApp when it closes (once per closing). */
 async function notifyClosed(ctx: JobCtx) {
   if (!ctx.ready) return 0
-  const { data: rows } = await ctx.svc.from('issues').select('id, title, ticket_no, status, unit_id, building_id, closed_notified_at, reopened_at, close_reason').not('building_id', 'in', await dormantList(ctx))
+  const { data: rows } = await ctx.svc.from('issues').select('id, title, ticket_no, status, unit_id, building_id, closed_notified_at, reopened_at, close_reason, duplicate_of').not('building_id', 'in', await dormantList(ctx))
     .in('status', DONE).gte('updated_at', new Date(Date.now() - 2 * 86400000).toISOString()).limit(50)
   const due = (rows || []).filter((i) => !i.closed_notified_at || (i.reopened_at && new Date(i.reopened_at) > new Date(i.closed_notified_at)))
   const { data: t } = await ctx.svc.from('message_templates').select('*').eq('key', 'resident_issue_update').maybeSingle()
@@ -1424,46 +1484,77 @@ async function notifyClosed(ctx: JobCtx) {
   for (const i of due) {
     const { data: mine } = await ctx.svc.from('issues').update({ closed_notified_at: new Date().toISOString() })
       .eq('id', i.id).eq('status', i.status).select('id').maybeSingle()
-    if (!mine || !i.unit_id || t?.meta_status !== 'APPROVED') continue
-    const { data: residents } = await ctx.svc.from('unit_residents').select('last_name, phone, is_primary').eq('unit_id', i.unit_id).eq('archived', false)
-    const r = (residents || []).find((x) => x.is_primary && x.phone) || (residents || []).find((x) => x.phone)
-    const to = ctx.toE164(String(r?.phone || ''))
-    if (!to || !/^9725\d{8}$/.test(to)) continue
-    const news = i.status === 'rejected'
-      ? `הפנייה נסגרה ללא טיפול${i.close_reason ? `: ${i.close_reason}` : ''}. לשאלות אפשר לפנות לוועד הבית. ועד1`
-      : `הפנייה טופלה ונסגרה${i.close_reason ? `: ${i.close_reason}` : ''}. אם התקלה חזרה, אפשר לפתוח אותה מחדש באפליקציה. ועד1`
-    const vars = [r?.last_name ? `משפחת ${r.last_name}` : 'דייר/ת', String(i.ticket_no || '—'), String(i.title || ''), news].map(ctx.cleanParam)
-    const s = await ctx.send({ messaging_product: 'whatsapp', to, type: 'template', template: { name: t.meta_name, language: { code: t.language || 'he' },
-      components: [{ type: 'body', parameters: vars.map((x) => ({ type: 'text', text: x })) }] } })
-    if (s.ok) sent++
-    await ctx.log({ recipient: to, audience: 'resident', building_id: i.building_id, template_key: 'resident_issue_update',
-      subject: `הפנייה נסגרה: ${String(i.title).slice(0, 120)}`, body: ctx.render(t.body, vars),
-      status: s.ok ? 'sent' : 'failed', delivery_status: s.ok ? 'sent' : null, external_id: s.wamid, error_message: s.error })
+    if (!mine) continue
+    // Reported twice: the second reporter hears where it is handled, and again when that one ends.
+    const { data: main } = i.duplicate_of ? await ctx.svc.from('issues').select('ticket_no, unit_id, status').eq('id', i.duplicate_of).maybeSingle() : { data: null }
+    const why = i.close_reason && !main ? `: ${i.close_reason}` : ''
+    const news = main && !DONE.includes(main.status)
+      ? `אותה תקלה כבר מטופלת בפנייה מספר ${main.ticket_no}, והפניות אוחדו. ${main.unit_id === i.unit_id ? 'העדכונים יגיעו על הפנייה ההיא' : 'נעדכן כשהטיפול יסתיים'}. ועד1`
+      : (main ? main.status : i.status) === 'rejected'
+        ? `הפנייה נסגרה ללא טיפול${why}. לשאלות אפשר לפנות לוועד הבית. ועד1`
+        : `הפנייה טופלה ונסגרה${why}. אם התקלה חזרה, אפשר לפתוח אותה מחדש באפליקציה. ועד1`
+    const { data: twins } = i.duplicate_of ? { data: null } : await ctx.svc.from('issues').select('id, title, ticket_no, unit_id, building_id').eq('duplicate_of', i.id)
+    const told = new Set<string>()
+    for (const d of [i, ...(twins || [])]) {
+      if (!d.unit_id || told.has(d.unit_id)) continue
+      told.add(d.unit_id)
+      if (await writeResident(ctx, t, d, `הפנייה נסגרה: ${String(d.title).slice(0, 120)}`, (who) => [who, String(d.ticket_no || '—'), String(d.title || ''), news])) sent++
+    }
   }
   return sent
 }
 
-/** An issue the committee took on (or passed to its contractor), open a week: "טופל?" */
+/** An issue the committee took on or passed on, still open: "טופלה?" — weekly, urgent every three days. */
 async function remindCommittee(ctx: JobCtx) {
-  const cutoff = new Date(Date.now() - REMIND_DAYS * 86400000).toISOString()
-  const { data: rows } = await ctx.svc.from('issues').select(ISSUE_COLS + ', handled_at, committee_reminded_at').not('building_id', 'in', await dormantList(ctx))
+  if (!ctx.ready || !isReminderTime()) return 0
+  const { data: rows } = await ctx.svc.from('issues').select(ISSUE_COLS + ', handled_at, committee_reminded_at, mgmt_forwarded_at').not('building_id', 'in', await dormantList(ctx))
     .or('handler.eq.committee,handler_kind.eq.contractor').not('status', 'in', `(${DONE.join(',')})`)
-    .lte('handled_at', cutoff).or(`committee_reminded_at.is.null,committee_reminded_at.lte.${cutoff}`).limit(30)
+    .not('handled_at', 'is', null).order('handled_at').limit(300)
   let sent = 0
-  for (const i of rows || []) {
-    const { data: mine } = await ctx.svc.from('issues').update({ committee_reminded_at: new Date().toISOString() })
-      .eq('id', i.id).select('id').maybeSingle()
+  for (const i of (rows || []) as Record<string, any>[]) {
+    if (!openReminderDue(i)) continue
+    const claim = ctx.svc.from('issues').update({ committee_reminded_at: new Date().toISOString() }).eq('id', i.id)
+    const { data: mine } = await (i.committee_reminded_at ? claim.eq('committee_reminded_at', i.committee_reminded_at) : claim.is('committee_reminded_at', null))
+      .select('id').maybeSingle()
     if (!mine) continue
     const days = Math.floor((Date.now() - new Date(i.handled_at).getTime()) / 86400000)
-    const who = i.handler_kind === 'contractor' && i.vendor_name ? ` (אצל ${i.vendor_name})` : ''
-    sent += await tellCommittee(ctx, i, `שלום, כאן ועד1.\nהפנייה *${whatOf(i)}*${who} פתוחה ${days} ימים. טופלה?`,
-      `פתוחה ${days} ימים${who}. טופלה? אפשר לסמן באפליקציה.`, `תזכורת לוועד: ${whatOf(i)}`,
-      [['טופל', `cr:${i.id}:done`], ['עדיין בטיפול', `cr:${i.id}:open`]])
+    const holder = i.mgmt_forwarded_at ? 'חברת הניהול' : i.handler_kind === 'contractor' && i.vendor_name ? String(i.vendor_name) : ''
+    const state = `בטיפול${holder ? ` אצל ${holder}` : ''} כבר ${days} ימים`
+    const urgent = isUrgent(i.priority)
+    sent += await tellCommittee(ctx, i, `שלום, כאן ועד1.\nהפנייה${urgent ? ' הדחופה' : ''} *${whatOf(i)}* ${state}. טופלה?`,
+      `תזכורת: ${state}. טופלה? אפשר לסמן באפליקציה.`, `תזכורת לוועד: ${whatOf(i)}`,
+      [['טופל', `cr:${i.id}:done`], ['עדיין בטיפול', `cr:${i.id}:open`]],
+      reminderTpl(i, `${urgent ? 'דחופה. ' : ''}${state}.`))
   }
   return sent
 }
 
-/** The 7-day reminder's buttons. */
+/**
+ * The management company reported an issue we passed to it as done: the member
+ * in charge is told once, and closes it (or not) with one tap. It stays open here.
+ */
+async function tellMgmtDone(ctx: JobCtx) {
+  if (!ctx.ready || !isReminderTime()) return 0
+  const { data: rows } = await ctx.svc.from('issues').select(ISSUE_COLS + ', mgmt_done_note').not('building_id', 'in', await dormantList(ctx))
+    .not('mgmt_forwarded_at', 'is', null).is('mgmt_done_told_at', null).not('status', 'in', `(${DONE.join(',')})`)
+    .or('mgmt_resolved_at.not.is.null,mgmt_status.eq.2').limit(30)
+  let sent = 0
+  for (const i of (rows || []) as Record<string, any>[]) {
+    const now = new Date().toISOString()
+    // The "handled?" reminder counts from here, so the two never arrive together.
+    const { data: mine } = await ctx.svc.from('issues').update({ mgmt_done_told_at: now, committee_reminded_at: now })
+      .eq('id', i.id).is('mgmt_done_told_at', null).select('id').maybeSingle()
+    if (!mine) continue
+    const note = String(i.mgmt_done_note || '').trim().slice(0, 300)
+    const said = note ? `: ${note}` : ''
+    sent += await tellCommittee(ctx, i, `שלום, כאן ועד1.\nחברת הניהול דיווחה שהפנייה *${whatOf(i)}* טופלה${said}.\nלסגור אותה?`,
+      `חברת הניהול דיווחה שטופלה${said}. לאישור וסגירה באפליקציה.`, `חברת הניהול דיווחה שטופל: ${whatOf(i)}`,
+      [['טופל', `cr:${i.id}:done`], ['עדיין בטיפול', `cr:${i.id}:open`]], reminderTpl(i, `חברת הניהול דיווחה שטופלה${said}.`))
+  }
+  return sent
+}
+
+/** The reminder's buttons. */
 export async function handleReminderButton(ctx: JobCtx, from: string, payload: string) {
   const [, issueId, action] = payload.split(':')
   let text = ''
@@ -1472,7 +1563,7 @@ export async function handleReminderButton(ctx: JobCtx, from: string, payload: s
     text = res === 'ok' ? '✅ נרשם שהפנייה טופלה ונסגרה. הדייר שדיווח יקבל עדכון.'
       : res === 'already_closed' ? 'הפנייה כבר סגורה.' : res === 'forbidden' ? 'רק חברי ועד הבניין יכולים לסגור פנייה.' : 'לא הצלחנו לסגור. אפשר לסגור באפליקציה.'
   } else {
-    text = 'רשמנו. נזכיר שוב בעוד שבוע.'
+    text = 'רשמנו. נזכיר שוב בהמשך.'
   }
   if (!ctx.ready) return
   const s = await ctx.send({ messaging_product: 'whatsapp', to: from, type: 'text', text: { body: text } })

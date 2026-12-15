@@ -5,8 +5,7 @@ import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/hooks/useAuth'
 import { formatCurrency, formatDate, calcUnitFee, sanitizePhone, isValidPhone } from '@/lib/utils'
 import { hebrewMonthLabel, ISSUE_CATEGORIES } from '@/lib/constants'
-import { EMERGENCIES } from '@/lib/handling'
-import { notifyIssueOpened } from '@/lib/notify'
+import { URGENT_REASONS } from '@/lib/handling'
 import { ResidentBooking } from './ResidentBooking'
 import { BrandLogo } from '@/components/common/BrandLogo'
 import {
@@ -31,7 +30,7 @@ const STATUS_MAP = {
 
 // Issue lifecycle statuses (issues.status — default 'reported')
 // Resident-facing issue status — collapsed to a simple lifecycle
-// (התקבלה / בטיפול / הושלם / נסגרה), so a resident never sees the internal
+// (התקבלה / בטיפול / טופלה / סגורה), so a resident never sees the internal
 // fine-grained steps. It is close to the committee's own buckets but not
 // identical: the committee's "נדחתה" is deliberately not shown here.
 const ISSUE_STATUS_MAP = {
@@ -45,10 +44,10 @@ const ISSUE_STATUS_MAP = {
   approved:          { label: 'בטיפול',  color: 'text-blue-600',    bg: 'bg-blue-50' },
   scheduled:         { label: 'בטיפול',  color: 'text-blue-600',    bg: 'bg-blue-50' },
   in_progress:       { label: 'בטיפול',  color: 'text-blue-600',    bg: 'bg-blue-50' },
-  completed:         { label: 'הושלם',   color: 'text-emerald-600', bg: 'bg-emerald-50' },
-  awaiting_payment:  { label: 'הושלם',   color: 'text-emerald-600', bg: 'bg-emerald-50' },
-  resolved:          { label: 'טופל',    color: 'text-emerald-600', bg: 'bg-emerald-50' },
-  closed:            { label: 'סגור',    color: 'text-slate-500',   bg: 'bg-slate-100' },
+  completed:         { label: 'טופלה',   color: 'text-emerald-600', bg: 'bg-emerald-50' },
+  awaiting_payment:  { label: 'טופלה',   color: 'text-emerald-600', bg: 'bg-emerald-50' },
+  resolved:          { label: 'טופלה',   color: 'text-emerald-600', bg: 'bg-emerald-50' },
+  closed:            { label: 'סגורה',   color: 'text-slate-500',   bg: 'bg-slate-100' },
   // The committee's internal status is 'rejected' — meaning it decided not to
   // take the work on — but the resident is not the one being rejected, and a
   // red "נדחתה" reads as a verdict on them. They are told the same thing the
@@ -790,35 +789,20 @@ function ProfileSection({ profile, user, flatLabel, updateProfile }) {
    Report a fault
    ════════════════════════════════════════════════════════════════ */
 function ReportIssueSection({ issues, open, onToggle, onCreated, profile, user }) {
-  const [form, setForm] = useState({ title: '', description: '', category: '', priority: 'medium' })
+  const [form, setForm] = useState({ title: '', description: '', category: '' })
   const [photo, setPhoto] = useState(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
 
-  // Categories where this building has a standing contractor, so an emergency
-  // can go straight out instead of waiting for the committee (migration 034).
-  const [emergencyCats, setEmergencyCats] = useState([])
-  // The closed emergency list: picking one makes the issue urgent. The
-  // committee is alerted at once; if no one takes it within an hour, ועד1 does.
-  const [emergencyKey, setEmergencyKey] = useState('')
-  const emergency = !!emergencyKey
-  const [dispatched, setDispatched] = useState(null)
-  const pickEmergency = (key) => {
-    setEmergencyKey(key)
-    const em = EMERGENCIES.find((x) => x.key === key)
-    if (em) setForm((f) => ({ ...f, category: em.category, title: f.title.trim() ? f.title : em.label }))
+  // Two urgencies: regular, or urgent with a reason from a short list.
+  const [urgent, setUrgent] = useState(false)
+  const [reasonKey, setReasonKey] = useState('')
+  const reason = URGENT_REASONS.find((x) => x.key === reasonKey)
+  const pickReason = (key) => {
+    setReasonKey(key)
+    const r = URGENT_REASONS.find((x) => x.key === key)
+    if (r?.category) setForm((f) => ({ ...f, category: r.category, title: f.title.trim() ? f.title : r.label }))
   }
-
-  useEffect(() => {
-    if (!profile?.building_id) return
-    let alive = true
-    supabase.rpc('emergency_categories_of', { p_building: profile.building_id })
-      .then(({ data }) => { if (alive) setEmergencyCats((data || []).map(r => (typeof r === 'string' ? r : r?.category)).filter(Boolean)) })
-      .catch(() => {})    // no rule, old schema — the button simply never shows
-    return () => { alive = false }
-  }, [profile?.building_id])
-
-  const canEmergency = !!form.category && emergencyCats.includes(form.category)
 
   // Upload the fault photo to storage and return its public URL. NEVER throws —
   // a photo failure must not block creating the issue itself.
@@ -842,43 +826,28 @@ function ReportIssueSection({ issues, open, onToggle, onCreated, profile, user }
     if (!form.title.trim()) return
     setSaving(true); setError(null)
     const { url: photoUrl, failed: photoFailed } = await uploadPhoto()
-    const wantEmergency = emergency && canEmergency
-    const { data: created, error } = await supabase.from('issues').insert({
+    const { error } = await supabase.from('issues').insert({
       building_id: profile.building_id,
       unit_id: profile.unit_id,
       title: form.title.trim(),
       description: form.description.trim(),
       category: form.category,
-      priority: emergency ? 'urgent' : form.priority,
+      priority: urgent ? 'high' : 'medium',
+      is_emergency: urgent && !!reason && reason.key !== 'other',
       reported_by: user?.id || null,
       status: 'reported',
       photo_url: photoUrl,
-    }).select('id').single()
+    })
     if (error) { setSaving(false); console.error('issue insert error', error); setError('שגיאה בשליחת התקלה. נסה שוב.'); return }
 
-    // Emergency: hand it to the category's standing contractor BEFORE
-    // notifying, so the one notification pass reaches the contractor too
-    // rather than stopping at the committee.
-    let sentTo = null
-    if (wantEmergency && created?.id) {
-      const { data: vendorName, error: emErr } = await supabase.rpc('report_emergency', { p_issue: created.id })
-      if (emErr) {
-        console.error('emergency dispatch error', emErr)
-        setError('הדיווח נשמר וסומן דחוף, אך השליחה הישירה לספק נכשלה. הוועד קיבל התראה — אם מדובר בסכנה מיידית, חייגו 101/100.')
-      } else {
-        sentTo = vendorName || 'הספק הקבוע'
-      }
-    }
     setSaving(false)
-
-    // Confirm to the resident and alert the responsible board member and the
-    // handler. Fire-and-forget: the report is already saved either way.
-    if (created?.id) notifyIssueOpened(created.id).catch(() => {})
+    // The resident's confirmation and the committee's notice go out from the
+    // server (whatsapp/jobs.ts), so they do not depend on this page staying open.
     if (photoFailed) setError('התקלה נפתחה, אך העלאת התמונה נכשלה — אפשר להוסיף תמונה מאוחר יותר.')
-    setDispatched(sentTo)
-    setForm({ title: '', description: '', category: '', priority: 'medium' })
+    setForm({ title: '', description: '', category: '' })
     setPhoto(null)
-    setEmergencyKey('')
+    setUrgent(false)
+    setReasonKey('')
     onCreated()
   }
 
@@ -955,74 +924,45 @@ function ReportIssueSection({ issues, open, onToggle, onCreated, profile, user }
               onChange={e => setPhoto(e.target.files?.[0] || null)} />
             {photo ? `📷 ${photo.name}` : '📷 צרף/י תמונה של התקלה (אופציונלי)'}
           </label>
-          <div className="grid grid-cols-2 gap-2">
-            <select
-              value={form.category}
-              onChange={e => setForm({ ...form, category: e.target.value })}
-              className="px-3 py-2.5 rounded-lg border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
-            >
-              <option value="">קטגוריה</option>
-              {ISSUE_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
-            </select>
-            <select
-              value={form.priority} onChange={e => setForm({ ...form, priority: e.target.value })}
-              className="px-3 py-2.5 rounded-lg border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
-            >
-              <option value="medium">רגיל</option>
-              <option value="high">דחוף</option>
-            </select>
-          </div>
-          {form.priority === 'high' && !emergency && (
-            <p className="text-xs text-slate-600 -mt-1">
-              דחוף מקצר את לוחות הזמנים: הצעות מספקים תוך 3 שעות, ביצוע היום, איש האחזקה בהקדם. הוועד יכול לשנות את הדחיפות.
-            </p>
-          )}
-          {/* Emergency — a closed list, so "urgent" means the same thing in
-              every building. With a standing contractor for the category it
-              goes straight to them; otherwise the committee is alerted now and
-              ועד1 takes it if no one has within an hour. */}
-          <div className={`p-3 rounded-lg border transition-colors ${emergency ? 'bg-red-50 border-red-300' : 'bg-white border-slate-200'}`}>
-            <label className="block text-sm font-bold text-red-700 mb-1.5" htmlFor="emergency-pick">מקרה חירום?</label>
-            <select id="emergency-pick" value={emergencyKey} onChange={e => pickEmergency(e.target.value)}
-              className="w-full px-3 py-2.5 rounded-lg border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-red-400">
-              <option value="">לא — תקלה רגילה</option>
-              {EMERGENCIES.map(em => <option key={em.key} value={em.key}>{em.label}</option>)}
-            </select>
-            {emergency && (
-              <span className="block text-xs text-slate-600 mt-2 space-y-1">
-                <span className="block">
-                  {canEmergency
-                    ? 'התקלה תישלח מיד לספק הקבוע של הבניין, בלי להמתין לוועד, והוועד יקבל התראה במקביל.'
-                    : 'התקלה תסומן דחופה והוועד יקבל התראה מיד. ההחלטה איך לטפל היא של הוועד.'}
-                </span>
-                <span className="block font-semibold">בסכנת חיים חייגו קודם 101 (מד״א) או 102 (כבאות). בריח גז: 102 וסגירת הברז הראשי.</span>
-              </span>
+          <select
+            value={form.category} aria-label="קטגוריה"
+            onChange={e => setForm({ ...form, category: e.target.value })}
+            className="w-full px-3 py-2.5 rounded-lg border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-400"
+          >
+            <option value="">קטגוריה</option>
+            {ISSUE_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+          </select>
+          <div className={`p-3 rounded-lg border transition-colors ${urgent ? 'bg-red-50 border-red-300' : 'bg-white border-slate-200'}`}>
+            <label className="flex items-center gap-2 text-sm font-bold text-slate-700 cursor-pointer">
+              <input type="checkbox" checked={urgent} className="h-5 w-5 accent-red-600"
+                onChange={e => { setUrgent(e.target.checked); if (!e.target.checked) setReasonKey('') }} />
+              דחוף, לא יכול לחכות
+            </label>
+            {urgent && (
+              <>
+                <select value={reasonKey} onChange={e => pickReason(e.target.value)} required aria-label="למה זה דחוף?"
+                  className="mt-2 w-full px-3 py-2.5 rounded-lg border border-slate-200 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-red-400">
+                  <option value="">למה זה דחוף?</option>
+                  {URGENT_REASONS.map(r => <option key={r.key} value={r.key}>{r.label}</option>)}
+                </select>
+                {reason?.danger && (
+                  <p className="mt-2 text-sm font-bold text-red-700">בסכנה מיידית קודם מתקשרים: 101 מד״א, 102 כבאות והצלה. הפנייה כאן לא מזעיקה אותם.</p>
+                )}
+                <p className="mt-2 text-xs text-slate-600">הוועד יקבל הודעה מיד.</p>
+              </>
             )}
           </div>
           {error && <p className="text-xs text-red-500">{error}</p>}
           <button
             type="submit" disabled={saving || !form.title.trim()}
             className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-lg text-white text-sm font-semibold disabled:opacity-40 transition-colors ${
-              emergency && canEmergency ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'
+              urgent ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'
             }`}
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-            {emergency && canEmergency ? 'שליחה דחופה לספק' : emergency ? 'שליחה דחופה' : 'שליחת תקלה'}
+            {urgent ? 'שליחת פנייה דחופה' : 'שליחת פנייה'}
           </button>
         </form>
-      )}
-
-      {dispatched && (
-        <div className="mb-4 p-3 rounded-xl bg-red-50 border border-red-200 flex items-start gap-2">
-          <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
-          <div className="min-w-0">
-            <p className="text-sm font-bold text-red-700">הקריאה נשלחה ל{dispatched}</p>
-            <p className="text-xs text-slate-600 mt-0.5">הוועד קיבל התראה במקביל. בסכנת חיים חייגו 101 או 102.</p>
-          </div>
-          <button onClick={() => setDispatched(null)} className="ms-auto shrink-0 text-slate-400 hover:text-slate-600" aria-label="סגירה">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
       )}
 
       {issues.length === 0 ? (
@@ -1030,7 +970,7 @@ function ReportIssueSection({ issues, open, onToggle, onCreated, profile, user }
       ) : (
         <div className="space-y-2">
           {issues.map(i => {
-            const st = ISSUE_STATUS_MAP[i.status] || ISSUE_STATUS_MAP.reported
+            const st = { ...(ISSUE_STATUS_MAP[i.status] || ISSUE_STATUS_MAP.reported), ...(i.duplicate_of ? { label: 'אוחדה' } : {}) }
             // 'completed' is what the committee's "סמן כבוצע" writes — it must
             // be ratable, or vendor ratings are almost never collected.
             const ratable = ['completed', 'awaiting_payment', 'resolved', 'closed'].includes(i.status)
@@ -1051,7 +991,7 @@ function ReportIssueSection({ issues, open, onToggle, onCreated, profile, user }
                     who has it, when someone is coming, or why it was closed. */}
                 {stillOpen && (i.handler || i.scheduled_date) && (
                   <p className="mt-1 text-[12px] text-slate-500">
-                    {i.handler === 'management' || i.mgmt_forwarded_at ? 'בטיפול חברת הניהול' : i.handler === 'committee' ? 'בטיפול הוועד' : 'בטיפול'}
+                    {i.mgmt_forwarded_at ? 'בטיפול חברת הניהול' : i.handler === 'management' ? 'בטיפול ועד1' : i.handler === 'committee' ? 'בטיפול הוועד' : 'בטיפול'}
                     {i.scheduled_date ? ` · ביקור מתוכנן ${formatDate(i.scheduled_date)}` : ''}
                     {!i.scheduled_date && i.stage === 'queued_for_visit' ? ' · ממתין לביקור הבא של איש האחזקה' : ''}
                   </p>

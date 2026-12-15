@@ -398,12 +398,10 @@ async function buildIssueOpenedParties(svc: Svc, issueId: string, forwardTo?: Re
   const serverRouted = !!issue.route
   const ticket = String(issue.ticket_no || '').trim() || '—'
 
-  // An emergency is the one issue a resident can send straight to the
-  // contractor (migration 034); only the resident can set 'urgent', so it is an
-  // unambiguous marker. Whoever opens the message has to see that first, not
-  // read it as one more dripping tap.
-  const isEmergency = String(issue.priority || '') === 'urgent'
-  const mark = (text: string) => (isEmergency ? `חירום — דיווח על סכנה מיידית: ${text}` : text)
+  // Whoever opens the message has to see first that it is urgent, not read it
+  // as one more dripping tap.
+  const isEmergency = ['urgent', 'high'].includes(String(issue.priority || ''))
+  const mark = (text: string) => (isEmergency ? `דחוף — ${text}` : text)
 
   // 1. The resident who reported it.
   if (issue.unit_id) {
@@ -704,6 +702,12 @@ Deno.serve(async (req) => {
         const own = caller.kind === 'user' && built.issue.reported_by === caller.uid
         if (!own) return json({ error: 'forbidden' }, 403)
       }
+
+      // The reporter of a routed issue hears from the WhatsApp server (jobs.ts,
+      // tellOpened), which calls here only when email is the way to reach them.
+      if (built.issue.route && caller.kind !== 'service') built.parties = built.parties.filter((p) => p.id !== 'reporter')
+      const only = Array.isArray(body.only) ? body.only.map(String) : null
+      if (only) built.parties = built.parties.filter((p) => only.includes(p.id))
 
       // Planning pass: say who should be told and how, send nothing.
       if (body.plan === true) {

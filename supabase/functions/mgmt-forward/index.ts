@@ -204,7 +204,7 @@ Deno.serve(async (req) => {
     let issue: any = null
     if (action === 'forward' || (action === 'sync' && body.issueId)) {
       const { data } = await svc.from('issues')
-        .select('id, ticket_no, title, description, category, priority, photo_url, unit_id, building_id, status, handler, mgmt_forwarded_at')
+        .select('id, ticket_no, title, description, category, priority, photo_url, unit_id, building_id, status, handler, handled_at, is_emergency, mgmt_forwarded_at')
         .eq('id', String(body.issueId || '')).maybeSingle()
       if (!data) return json({ error: 'הפנייה לא נמצאה' }, 404)
       issue = data
@@ -322,7 +322,7 @@ Deno.serve(async (req) => {
         reportedDate: String(Date.now()),
         status: '0',
         isPublic: '0',
-        isEmergency: issue.priority === 'urgent' ? '1' : '0',
+        isEmergency: issue.priority === 'urgent' || issue.is_emergency ? '1' : '0',
       }
       if (cfg.userId) params.reporterId = String(cfg.userId)
       if (facility) {
@@ -346,6 +346,7 @@ Deno.serve(async (req) => {
         mgmt_forwarded_at: new Date().toISOString(), mgmt_forwarded_by: caller.uid, mgmt_ref: ref !== undefined ? String(ref) : null,
         ...(fresh ? { status: 'in_progress' } : {}),
         ...(issue.handler ? {} : { handler: 'committee' }),
+        ...(issue.handled_at ? {} : { handled_at: new Date().toISOString() }),
       }).eq('id', issue.id).is('mgmt_forwarded_at', null)
       if (error) return json({ error: 'הפנייה נפתחה אצל חברת הניהול, אבל הסימון אצלנו נכשל' }, 500)
       return json({ ok: true, ref: ref !== undefined ? String(ref) : null })

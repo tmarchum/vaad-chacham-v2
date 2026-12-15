@@ -25,10 +25,9 @@ const VENDOR_CATEGORIES = ['חשמל ותאורה', 'בטיחות וביטחון
 // Urgent ones skip the visit and go straight to quotes (done the same day).
 export const DIAGNOSIS_CATEGORIES = ['אינסטלציה ומים', 'שערים, דלתות וחניה']
 
-// "דחוף" (high — the resident's own choice) and an emergency from the closed
-// list (urgent) both shorten every timeline: quotes 3h, work today, the
-// handyman now, no look-first visit. Only an emergency also escalates when
-// the committee does not answer within an hour.
+// Two urgencies only: regular (medium) and urgent (high). Urgent shortens every
+// timeline: quotes 3h, work today, the handyman now, no look-first visit.
+// 'urgent' and 'low' are older values, read as urgent and regular.
 export const isUrgent = (priority) => priority === 'urgent' || priority === 'high'
 
 export function decideHandling(issue) {
@@ -48,14 +47,16 @@ export function isDiagnosis(issue) {
   return DIAGNOSIS_CATEGORIES.includes(issue?.category) && !HANDYMAN_WORDS.test(title) && !LICENSED_WORDS.test(title)
 }
 
-// The closed list a resident picks from for a real emergency. Anything else is
-// "דחוף" at most and waits for the committee like every other issue.
-export const EMERGENCIES = [
-  { key: 'lift_trapped', label: 'אדם תקוע במעלית', category: 'מעלית' },
+// Why an issue is urgent: the short list a resident picks from. `danger` is
+// where a call to the rescue services comes before the report.
+export const URGENT_REASONS = [
+  { key: 'lift_trapped', label: 'אדם תקוע במעלית', category: 'מעלית', danger: true },
   { key: 'flood', label: 'הצפה / פיצוץ צנרת', category: 'אינסטלציה ומים' },
-  { key: 'gas', label: 'ריח גז', category: 'בטיחות וביטחון' },
-  { key: 'electric_danger', label: 'סכנת חשמל (ניצוצות, חוט חשוף, עשן מלוח)', category: 'חשמל ותאורה' },
+  { key: 'gas', label: 'ריח גז', category: 'בטיחות וביטחון', danger: true },
+  { key: 'falling', label: 'סכנת נפילה או התמוטטות', category: 'בטיחות וביטחון', danger: true },
+  { key: 'electric_danger', label: 'סכנת חשמל (ניצוצות, חוט חשוף, עשן מלוח)', category: 'חשמל ותאורה', danger: true },
   { key: 'power_out', label: 'אין חשמל בכל הבניין', category: 'חשמל ותאורה' },
+  { key: 'other', label: 'אחר', category: '' },
 ]
 
 // How a category's new issues are routed in a building (issue_routing_rules.route).

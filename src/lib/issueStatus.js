@@ -29,7 +29,7 @@ export const ISSUE_STATUS_LABELS = {
   new: 'חדשה', open: 'חדשה',
   approved_for_quotes: 'בטיפול', quoted: 'בטיפול', approved: 'בטיפול',
   scheduled: 'בטיפול', in_progress: 'בטיפול',
-  completed: 'הושלמה', awaiting_payment: 'טופלה',
+  completed: 'טופלה', awaiting_payment: 'טופלה',
   closed: 'סגורה', resolved: 'טופלה',
   rejected: 'נסגרה ללא טיפול', declined: 'נסגרה ללא טיפול',
 }

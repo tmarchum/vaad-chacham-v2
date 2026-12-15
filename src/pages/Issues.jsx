@@ -136,6 +136,7 @@ const withMgmt = (iss) => !!(iss.mgmt_forwarded_at ?? iss.mgmtForwardedAt) && !i
 // The committee passed it to the building's own contractor, and waits for it.
 const atContractor = (iss) => iss.handler === 'committee' && iss.handler_kind === 'contractor' && iss.stage === 'sent_to_vendor' && !!iss.vendor_name && !isDone(iss.status)
 const statusInfo = (iss) => {
+  if (iss.duplicate_of && bucketOf(iss.status) === 'rejected') return { ...BUCKET_MAP.rejected, label: 'אוחדה' }
   if (!withMgmt(iss) && atContractor(iss)) return { ...BUCKET_MAP.in_progress, label: `אצל ${iss.vendor_name}` }
   if (!withMgmt(iss)) return bucketInfo(iss.status)
   // They say it is done; it stays open here until the committee confirms.
@@ -173,22 +174,19 @@ function flowFor(iss, svc) {
   return 'legacy'
 }
 
-const PRIORITY_MAP = {
-  low:    { label: 'נמוכה', variant: 'default', order: 4, color: 'bg-green-100 text-green-800' },
-  medium: { label: 'בינונית', variant: 'warning', order: 3, color: 'bg-yellow-100 text-yellow-800' },
-  high:   { label: 'גבוהה', variant: 'danger', order: 2, color: 'bg-orange-100 text-orange-800' },
-  urgent: { label: 'דחוף', variant: 'danger', order: 1, color: 'bg-red-100 text-red-800' },
-}
+// Two urgencies. 'low' and 'urgent' are older values, read as regular and urgent.
+const REGULAR = { label: 'רגילה', variant: 'default', order: 2, color: 'bg-slate-100 text-slate-700' }
+const URGENT = { label: 'דחופה', variant: 'danger', order: 1, color: 'bg-red-100 text-red-800' }
+const PRIORITY_MAP = { low: REGULAR, medium: REGULAR, high: URGENT, urgent: URGENT }
 
 
 const CATEGORY_OPTIONS = ISSUE_CATEGORIES.map((c) => ({ value: c, label: c }))
 
 const PRIORITY_OPTIONS = [
-  { value: 'low', label: 'נמוכה' },
-  { value: 'medium', label: 'בינונית' },
-  { value: 'high', label: 'גבוהה' },
-  { value: 'urgent', label: 'דחוף' },
+  { value: 'medium', label: 'רגילה' },
+  { value: 'high', label: 'דחופה' },
 ]
+const plainPriority = (p) => (isEmergency({ priority: p }) ? 'high' : 'medium')
 
 const STATUS_OPTIONS = STATUS_BUCKETS.map((b) => ({ value: b.key, label: b.label }))
 
@@ -197,22 +195,16 @@ const STATUS_FILTERS = [
   ...STATUS_BUCKETS.map((b) => ({ key: b.key, label: b.label })),
 ]
 
-const PRIORITY_FILTERS = [
-  { key: 'all', label: 'הכל' },
-  { key: 'urgent', label: 'דחוף' },
-  { key: 'high', label: 'גבוהה' },
-  { key: 'medium', label: 'בינונית' },
-  { key: 'low', label: 'נמוכה' },
-]
+const PRIORITY_FILTERS = [{ key: 'all', label: 'הכל' }, ...PRIORITY_OPTIONS.map((p) => ({ key: p.value, label: p.label }))]
 
 const ISSUE_TEMPLATES = [
   { label: 'נזילת מים', title: 'נזילת מים', category: 'אינסטלציה', priority: 'high' },
   { label: 'תקלת חשמל', title: 'תקלת חשמל', category: 'חשמל', priority: 'high' },
-  { label: 'מעלית תקועה', title: 'מעלית תקועה', category: 'מעלית', priority: 'urgent' },
+  { label: 'מעלית תקועה', title: 'מעלית תקועה', category: 'מעלית', priority: 'high' },
   { label: 'דלת/חלון שבור', title: 'דלת/חלון שבור', category: 'מבנה', priority: 'medium' },
-  { label: 'ניקיון', title: 'בעיית ניקיון', category: 'ניקיון', priority: 'low' },
+  { label: 'ניקיון', title: 'בעיית ניקיון', category: 'ניקיון', priority: 'medium' },
   { label: 'רעש/מטרד', title: 'תלונת רעש', category: 'רעש', priority: 'medium' },
-  { label: 'חניה', title: 'בעיית חניה', category: 'חניה', priority: 'low' },
+  { label: 'חניה', title: 'בעיית חניה', category: 'חניה', priority: 'medium' },
 ]
 
 const EMPTY_FORM = {
@@ -292,8 +284,8 @@ function getAvgResolutionDays(issues) {
 
 const PRIORITY_ACCENT = {
   urgent: 'bg-red-500',
-  high: 'bg-orange-500',
-  medium: 'bg-amber-400',
+  high: 'bg-red-500',
+  medium: 'bg-slate-300',
   low: 'bg-slate-300',
 }
 
@@ -542,7 +534,7 @@ const IssueRow = React.memo(function IssueRow({ iss, unit, onOpen, onAction, svc
         ) : <span className="text-[12px] text-[var(--text-muted)]">שטח משותף</span>}
       </td>
       <td className="whitespace-nowrap">
-        <Badge variant={urgent ? 'danger' : iss.priority === 'medium' ? 'warning' : 'neutral'}>
+        <Badge variant={urgent ? 'danger' : 'neutral'}>
           {urgent && <span className="h-1.5 w-1.5 rounded-full bg-current" />}{priority.label}
         </Badge>
       </td>
@@ -612,11 +604,11 @@ function Vaad1Decisions() {
         <div key={r.id} className="flex flex-col sm:flex-row sm:items-center gap-2 justify-between border-t border-[var(--border-light)] pt-2">
           <div className="min-w-0 text-[13px]">
             <p className="font-semibold truncate">
-              {r.priority === 'urgent' ? '🚨 ' : r.priority === 'high' ? '⚠️ ' : ''}{r.ticket_no ? `#${r.ticket_no} ` : ''}{r.title}
+              {isEmergency(r) ? '⚠️ ' : ''}{r.ticket_no ? `#${r.ticket_no} ` : ''}{r.title}
             </p>
             <p className="text-[12px] text-[var(--text-secondary)]">
               {r.buildings?.name || ''}{r.category ? ` · ${r.category}` : ''} · המלצה: {SUGGEST_HE[r.vaad1_suggestion] || '—'}
-              {['urgent', 'high'].includes(r.priority) ? ' · הדייר סימן כדחוף, ממתין להחלטה שלך' : ''}
+              {['urgent', 'high'].includes(r.priority) ? ' · דחופה, ממתינה להחלטה שלך' : ''}
             </p>
           </div>
           <div className="flex gap-2 shrink-0">
@@ -685,6 +677,7 @@ function Issues() {
   }, [selectedBuilding?.id])
   const svcBase = useMemo(() => ({ ready: serviceCfg.ready, isAdmin, settings: serviceCfg.settings }), [serviceCfg, isAdmin])
   const [closeNoFixIssue, setCloseNoFixIssue] = useState(null)
+  const [duplicateOf, setDuplicateOf] = useState('')
   const [closeReason, setCloseReason] = useState('')
   const [finishIssue, setFinishIssue] = useState(null)
   const [finishForm, setFinishForm] = useState({ who: 'handyman', escort: false, hours: 1, offHours: false, photoUrl: '', note: '', vendorCost: '', agreed: null })
@@ -876,7 +869,7 @@ function Issues() {
       result = result.filter((iss) => (quotesByIssue[iss.id] || []).some((q) => q.status === 'pending'))
     }
     if (priorityFilter !== 'all') {
-      result = result.filter((iss) => iss.priority === priorityFilter)
+      result = result.filter((iss) => plainPriority(iss.priority) === priorityFilter)
     }
     if (vendorFilter !== 'all') {
       result = result.filter((iss) => iss.vendor_name === vendorFilter)
@@ -991,7 +984,7 @@ function Issues() {
       unitId: iss.unitId || iss.reportedBy || '',
       title: iss.title || '',
       description: iss.description || '',
-      priority: iss.priority || 'medium',
+      priority: plainPriority(iss.priority),
       status: iss.status || 'reported',
       category: iss.category || '',
       reportedAt: iss.reportedAt ? iss.reportedAt.slice(0, 10) : '',
@@ -1413,9 +1406,16 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
 
   // Quick actions
   const handleAcknowledge = useCallback(async (iss) => {
-    const saved = await update(iss.id, { status: 'acknowledged' })
-    if (saved) notifyIssueStatus(iss.id, 'acknowledged')
+    await update(iss.id, { status: 'acknowledged' })
   }, [update])
+
+  const togglePriority = async (iss) => {
+    const priority = isEmergency(iss) ? 'medium' : 'high'
+    const saved = await update(iss.id, { priority }, { silent: true })
+    if (!saved) return
+    setDetailIssue((prev) => (prev?.id === iss.id ? { ...prev, priority } : prev))
+    toast(priority === 'high' ? 'הפנייה סומנה כדחופה' : 'הפנייה סומנה כרגילה')
+  }
 
   const handleOpenQuoteDialog = useCallback((iss) => {
     if (!isAdmin) { toast('הוועד מטפל בעצמו ללא מאגר הספקים. לספק דרך ועד1 — בחרו "ועד1 תטפל"', 'info'); return }
@@ -1606,20 +1606,15 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
   const handleSelfHandle = useCallback(async (iss) => {
     const saved = await update(iss.id, { handler: 'committee', stage: null, status: 'in_progress', handled_at: new Date().toISOString() }, { silent: true })
     if (!saved) return
-    notifyIssueStatus(iss.id, 'acknowledged')
     toast('הפנייה בטיפול הוועד')
   }, [update])
 
-  // Passed to the building's own contractor: still the committee's issue. A new
-  // one is taken by the same act, so the resident hears once that it is handled.
+  // Passed to the building's own contractor: still the committee's issue.
   const handleForwardedToVendor = useCallback(async (iss, vendor) => {
-    const fresh = !iss.handler
-    const saved = await update(iss.id, {
+    return update(iss.id, {
       handler: 'committee', handler_kind: 'contractor', stage: 'sent_to_vendor', status: 'in_progress',
       vendor_id: vendor.id, vendor_name: vendor.name, vendor_reply: null, vendor_reply_pending: null, vendor_reply_at: null, handled_at: new Date().toISOString(),
     }, { silent: true })
-    if (saved && fresh) notifyIssueStatus(iss.id, 'acknowledged')
-    return saved
   }, [update])
 
   // Transfer asks one question (who handles it) and shows the balance and the
@@ -1698,7 +1693,6 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
         stage: { next_visit: 'queued_for_visit', urgent: 'awaiting_assignment', contractor: 'sent_to_vendor', vendor: 'awaiting_assignment' }[transferMode],
         ...(vendor ? { vendor_name: vendor } : {}),
       }, { silent: true })
-      notifyIssueStatus(iss.id, 'acknowledged')
       if (transferMode === 'contractor') {
         // Server-built message, sent the way this contractor asked to be
         // reached: email for some (the elevator company), WhatsApp for others.
@@ -1737,18 +1731,29 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
     } finally { setDecisionBusy(false) }
   }
 
-  const handleOpenCloseNoFix = useCallback((iss) => { setCloseNoFixIssue(iss); setCloseReason('') }, [])
+  // Open issues this one may repeat, the same category first.
+  const duplicateOptions = useMemo(() => {
+    const me = closeNoFixIssue
+    if (!me) return []
+    return allIssues.filter((i) => i.id !== me.id && i.buildingId === me.buildingId && isOpenIssueStatus(i.status))
+      .sort((a, b) => (b.category === me.category) - (a.category === me.category) || (b.ticket_no || 0) - (a.ticket_no || 0))
+      .map((i) => ({ value: i.id, label: `#${i.ticket_no} ${i.title}` }))
+  }, [closeNoFixIssue, allIssues])
+
+  const handleOpenCloseNoFix = useCallback((iss) => { setCloseNoFixIssue(iss); setCloseReason(''); setDuplicateOf('') }, [])
 
   // Closing without treatment always carries a reason: the resident is told
   // the issue was closed, and "why" is the first thing they will ask.
   const handleCloseNoFix = async () => {
-    if (!closeNoFixIssue || !closeReason.trim()) return
+    const main = allIssues.find((i) => i.id === duplicateOf)
+    if (!closeNoFixIssue || (!main && !closeReason.trim())) return
+    const why = main ? { duplicate_of: main.id, close_reason: `כפולה של פנייה ${main.ticket_no || ''}`.trim() } : { close_reason: closeReason.trim() }
     // A failed save (network drop) must not be reported as "closed": the store
     // already showed the error, so keep the dialog open for another try.
-    const saved = await update(closeNoFixIssue.id, { status: 'rejected', close_reason: closeReason.trim() }, { silent: true })
+    const saved = await update(closeNoFixIssue.id, { status: 'rejected', ...why }, { silent: true })
     if (!saved) return
     notifyIssueStatus(closeNoFixIssue.id, 'closed')
-    toast('הפנייה נסגרה ללא טיפול')
+    toast(main ? `הפנייה אוחדה עם #${main.ticket_no}` : 'הפנייה נסגרה ללא טיפול')
     setCloseNoFixIssue(null)
     setCloseReason('')
   }
@@ -1897,9 +1902,9 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
       // What was actually paid: the vendor's final price (or the committee's own
       // outlay) plus any part ועד1 supplied.
       const paid = finishForm.who !== 'handyman' && finishForm.vendorCost !== '' ? Number(finishForm.vendorCost) || 0 : null
-      // Nothing left to pay and somebody answers for it: there is no second,
-      // book-keeping "close" step to remember. Money owed keeps it open.
-      const autoClose = !managed && !(paid > 0) && !!finishIssue.assigned_to
+      // Nothing left to pay: there is no second, book-keeping "close" step to
+      // remember. Money owed keeps it open.
+      const autoClose = !managed && !(paid > 0)
       const nowIso = new Date().toISOString()
       const done = managed
         ? { status: 'completed', resolvedAt: nowIso, stage: 'done_awaiting_confirmation',
@@ -2071,7 +2076,7 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
         </button>
         <button type="button" className="text-start w-full [&>*]:h-full" onClick={() => pickTile('urgent')}>
         <StatCard className={tile === 'urgent' ? 'ring-2 ring-[var(--primary)]' : ''}
-          label="דחופות / בטיפול חירום" icon={ShieldAlert} color={stats.urgent ? 'red' : 'emerald'} value={String(stats.urgent)}
+          label="דחופות" icon={ShieldAlert} color={stats.urgent ? 'red' : 'emerald'} value={String(stats.urgent)}
           note={stats.urgent ? <span className="px-2 py-0.5 rounded-full bg-[var(--danger-light)] text-[var(--danger)]">● דורש תשומת לב מיידית</span> : null}
           sub={stats.overdue ? `${stats.overdue} באיחור` : 'אין פניות באיחור'}
         />
@@ -2282,6 +2287,12 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
                     </Button>
                   </>
                 )}
+                {/* A repeat or a mistake is often noticed only after it was taken. */}
+                {iss.handler === 'committee' && flowFor(iss, svc) === 'legacy' && !isDone(iss.status) && (
+                  <Button variant="outline" size="sm" onClick={() => { setDetailIssue(null); handleOpenCloseNoFix(iss) }}>
+                    <X className="h-3.5 w-3.5" /> כפולה / ללא טיפול
+                  </Button>
+                )}
                 {/* ועד1 coordinates the chosen vendor: the date goes to the committee and the vendor. */}
                 {flowFor(iss, svc) === 'manage' && iss.handler_kind === 'vendor' && iss.vendor_name && ['awaiting_assignment', 'scheduled'].includes(iss.stage) && (
                   <Button variant={awaitingDate(iss) ? 'default' : 'outline'} size="sm" onClick={() => { setDetailIssue(null); handleOpenSchedule(iss) }}>
@@ -2368,9 +2379,14 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
               <DetailRow
                 label="עדיפות"
                 value={
-                  <Badge variant={PRIORITY_MAP[iss.priority]?.variant}>
-                    {PRIORITY_MAP[iss.priority]?.label}
-                  </Badge>
+                  <span className="inline-flex items-center gap-2">
+                    <Badge variant={PRIORITY_MAP[iss.priority]?.variant}>{PRIORITY_MAP[iss.priority]?.label}</Badge>
+                    {isCommitteeUser && !isDone(iss.status) && (
+                      <button type="button" className="text-[12px] text-[var(--primary)] underline" onClick={() => togglePriority(iss)}>
+                        {isEmergency(iss) ? 'הפוך לרגילה' : 'הפוך לדחופה'}
+                      </button>
+                    )}
+                  </span>
                 }
               />
               <DetailRow
@@ -3078,21 +3094,31 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
       <Dialog open={!!closeNoFixIssue} onOpenChange={(o) => { if (!o) setCloseNoFixIssue(null) }}>
         <DialogContent className="w-full max-w-sm">
           <DialogHeader>
-            <DialogTitle>סגירה ללא טיפול</DialogTitle>
+            <DialogTitle>סגירה ללא טיפול או כפולה</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
             <p className="text-sm text-[var(--text-secondary)]">{closeNoFixIssue?.title}</p>
-            <FormTextarea
-              label="סיבת הסגירה (חובה)"
-              value={closeReason}
-              onChange={(e) => setCloseReason(e.target.value)}
-              rows={3}
-            />
-            <p className="text-xs text-[var(--text-muted)]">הדייר שדיווח יקבל הודעה שהפנייה נסגרה.</p>
+            {duplicateOptions.length > 0 && (
+              <FormSelect
+                label="כפולה של פנייה פתוחה?"
+                value={duplicateOf}
+                onChange={(e) => setDuplicateOf(e.target.value)}
+                options={[{ value: '', label: 'לא כפולה' }, ...duplicateOptions]}
+              />
+            )}
+            {!duplicateOf && (
+              <FormTextarea
+                label="סיבת הסגירה (חובה)"
+                value={closeReason}
+                onChange={(e) => setCloseReason(e.target.value)}
+                rows={3}
+              />
+            )}
+            <p className="text-xs text-[var(--text-muted)]">{duplicateOf ? 'הדייר יקבל הודעה שהפניות אוחדו, ועדכון כשהטיפול יסתיים.' : 'הדייר שדיווח יקבל הודעה שהפנייה נסגרה.'}</p>
             <div className="flex gap-3">
-              <Button onClick={handleCloseNoFix} disabled={!closeReason.trim()}>
+              <Button onClick={handleCloseNoFix} disabled={!duplicateOf && !closeReason.trim()}>
                 <X className="h-4 w-4" />
-                סגור ללא טיפול
+                {duplicateOf ? 'איחוד הפניות' : 'סגור ללא טיפול'}
               </Button>
               <Button variant="outline" onClick={() => setCloseNoFixIssue(null)}>
                 ביטול
