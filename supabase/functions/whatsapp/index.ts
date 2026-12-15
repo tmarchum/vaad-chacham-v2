@@ -33,7 +33,7 @@ import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { corsHeaders, json, serviceClient, timingSafeEqual, buildingInactive, inactiveBuildingIds, primaryPerUnit } from '../_shared/mod.ts'
 import {
   awardQuote, closeQuotes, committeeChoice, handleBestQuoteButton, handleCommitteeAnswer, handleOfferButton, handleOfferText, takeIssue,
-  pickBest, sendJobOffers, sweepQuotes, routeNewIssue, vaad1Decide, handleVaad1Button, handleReminderButton, handleVisitButton, jobScheduled, taskAction, handleTaskButton, type JobCtx,
+  pickBest, sendJobOffers, sweepQuotes, routeNewIssue, vaad1Decide, handleVaad1Button, handleReminderButton, handleVisitButton, jobScheduled, taskAction, handleTaskButton, recordContractorReply, type JobCtx,
 } from './jobs.ts'
 
 const PROVIDER = 'whatsapp_cloud'
@@ -430,6 +430,7 @@ async function handleInbound(svc: SupabaseClient, integ: Integ | null, token: st
   if (!vendor || !text) return
   // An open job conversation (price, date, "ביקור") comes first.
   if (await handleOfferText(jobCtx(svc, integ, token), from, text, vendor)) return
+  if (await recordContractorReply(jobCtx(svc, integ, token), text, vendor)) return
   await recordVendorDetails(svc, vendor, text).catch(() => {})
   const declineRe = /מסרב|סירוב|לא מעוניין|לא מתאים|הסר אותי|תסיר/
   // Whole words only: "כאשר אין מענה" and "לפני שאאשר" are not approvals.

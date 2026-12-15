@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { rankVendorsForIssue, scoreVendorForIssue } from './vendorMatch'
+import { rankVendorsForIssue, scoreVendorForIssue, suggestBuildingVendor } from './vendorMatch'
 
 const elevatorPro = { id: 'a', name: 'מעליות כהן', category: 'מעליות', rating: 5, available_24_7: true, license_number: 'L1' }
 const gardener = { id: 'b', name: 'גינון ירוק', category: 'גינון', rating: 4 }
@@ -43,5 +43,23 @@ describe('scoreVendorForIssue warnings', () => {
   it('warns when urgent but not 24/7', () => {
     const r = scoreVendorForIssue({ category: 'גינון', priority: 'urgent' }, gardener, { urgent: true })
     expect(r.warnings).toContain('לא מסומן כזמין 24/7')
+  })
+})
+
+describe('suggestBuildingVendor', () => {
+  const lift = { id: 'l', name: 'קונה', category: 'מעליות' }
+  const cleaner = { id: 'n', name: 'הדר', category: 'ניקיון' }
+  const rules = [{ category: 'מעלית', vendor_name: 'קונה' }, { category: 'ניקיון', vendor_name: 'הדר' }]
+  const pick = (issue) => suggestBuildingVendor(issue, [lift, cleaner], rules)?.id || null
+  it('takes the standing contractor of the category', () => {
+    expect(pick({ category: 'מעלית', title: 'שקע' })).toBe('l')
+    expect(pick({ category: 'ניקיון', title: 'ריח של זבל' })).toBe('n')
+  })
+  it('sends a dirty garbage chute to the cleaner, whatever its category', () => {
+    expect(pick({ category: 'פיר אשפה', title: 'פיר אשפה ימני מלוכלך' })).toBe('n')
+  })
+  it('suggests nobody for a stuck chute or a burnt lamp', () => {
+    expect(pick({ category: 'פיר אשפה', title: 'פיר אשפה תקוע' })).toBe(null)
+    expect(pick({ category: 'פיר אשפה', title: 'מנורה שרופה בפיר אשפה' })).toBe(null)
   })
 })

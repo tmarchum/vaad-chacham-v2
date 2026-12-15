@@ -56,11 +56,11 @@ export async function notifyIssueStatus(issueId, kind = 'resolved') {
  * Returns { reached: [{ role, name, channel, phone }], unreachable: [...] } so
  * the caller can say in one line who was told — and who has to be phoned.
  */
-export async function notifyIssueOpened(issueId, { only } = {}) {
+export async function notifyIssueOpened(issueId, { only, vendorId } = {}) {
   const empty = { reached: [], unreachable: [] }
   if (!issueId) return empty
   try {
-    const plan = await callSendNotification({ template: 'issue_opened', issueId, plan: true })
+    const plan = await callSendNotification({ template: 'issue_opened', issueId, vendorId, plan: true })
     if (!plan?.ok || !Array.isArray(plan.parties)) return empty
     // `only` narrows the fan-out to some parties (e.g. just the contractor on
     // a transfer); everyone else is skipped on both channels.
@@ -91,7 +91,7 @@ export async function notifyIssueOpened(issueId, { only } = {}) {
       }
     }
 
-    const out = await callSendNotification({ template: 'issue_opened', issueId, skip: [...skip, ...others] })
+    const out = await callSendNotification({ template: 'issue_opened', issueId, vendorId, skip: [...skip, ...others] })
     for (const r of out?.results || []) {
       if (r.skipped) continue
       if (r.email) reached.push({ role: r.role, name: r.name, channel: 'email', phone: r.phone })
@@ -114,6 +114,21 @@ export async function notifyIssueOpened(issueId, { only } = {}) {
  */
 export function notifyIssueDispatch(issueId) {
   return notifyIssueOpened(issueId, { only: ['handler'] })
+}
+
+/** The building's own contractors for an issue: how each is reached and the message it would get. Sends nothing. */
+export async function loadBuildingVendors(issueId) {
+  try {
+    return await callSendNotification({ template: 'vendor_forward_options', issueId })
+  } catch (e) {
+    console.error('loadBuildingVendors error', e)
+    return { ok: false }
+  }
+}
+
+/** The committee forwards an issue to one of those contractors. Nobody else is told. */
+export function notifyIssueForward(issueId, vendorId) {
+  return notifyIssueOpened(issueId, { only: ['handler'], vendorId })
 }
 
 /** One Hebrew line summarising who was told and how — for the toast. */

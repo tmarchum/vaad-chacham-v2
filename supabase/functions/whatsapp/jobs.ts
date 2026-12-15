@@ -1012,6 +1012,26 @@ export async function handleVisitButton(ctx: JobCtx, from: string, payload: stri
     + (vaad1 ? `\nתאם איתו את הביקור: ${v?.phone || ''}.` : '\nהוא יתאם עם הוועד.') + reach)
 }
 
+/**
+ * A building's own contractor answering about an issue the committee passed to
+ * it. Kept on the issue, where the committee sees it; nothing is sent. Without
+ * this, "מאשר" (the message asks for exactly that) was read as joining ועד1's pool.
+ */
+export async function recordContractorReply(ctx: JobCtx, text: string, vendor: Record<string, any>) {
+  if (/הסר אותי|תסיר/.test(text)) return false
+  const name = String(vendor.name || '')
+  const { data } = await ctx.svc.from('issues').select('id, vendor_id, vendor_name, vendor_reply')
+    .eq('handler', 'committee').eq('handler_kind', 'contractor').eq('stage', 'sent_to_vendor')
+    .not('status', 'in', `(${DONE.join(',')})`)
+    .gte('handled_at', new Date(Date.now() - 14 * 86400000).toISOString())
+    .order('handled_at', { ascending: false }).limit(100)
+  const iss = (data || []).find((i) => i.vendor_id === vendor.id || i.vendor_name === name)
+  if (!iss) return false
+  const all = [iss.vendor_reply, text].filter(Boolean).join('\n').slice(-1000)
+  await ctx.svc.from('issues').update({ vendor_reply: all, vendor_reply_at: new Date().toISOString() }).eq('id', iss.id)
+  return true
+}
+
 /** Tell the committee something (no buttons). Free text only inside the 24h window; else the app shows it. */
 async function notifyCommittee(ctx: JobCtx, iss: Record<string, any>, text: string, subject: string) {
   if (!ctx.ready) return 0

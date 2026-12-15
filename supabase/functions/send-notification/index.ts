@@ -14,6 +14,7 @@
 
 import { corsHeaders, json, serviceClient, identifyCaller, isPrivileged, buildingInactive } from '../_shared/mod.ts'
 import { sendPushToUser, sendPushToUsers } from '../_shared/push.ts'
+import { suggestBuildingVendor, vendorGreeting } from '../_shared/vendorMatch.js'
 
 const GMAIL_USER = Deno.env.get('GMAIL_USER') || ''
 const GMAIL_APP_PASSWORD = Deno.env.get('GMAIL_APP_PASSWORD') || ''
@@ -327,7 +328,43 @@ function issueOpenedHtml(
     </div>`
 }
 
-async function buildIssueOpenedParties(svc: ReturnType<typeof serviceClient>, issueId: string) {
+type Svc = ReturnType<typeof serviceClient>
+
+/** A committee member acts only on their own building; ועד1 on any. */
+async function mayActFor(svc: Svc, caller: Awaited<ReturnType<typeof identifyCaller>>, buildingId: string) {
+  if (!isPrivileged(caller) || !buildingId) return false
+  if (caller!.kind === 'service' || caller!.role === 'admin' || caller!.building_id === buildingId) return true
+  const { data } = await svc.from('building_memberships').select('building_id').eq('user_id', caller!.uid).eq('building_id', buildingId).limit(1)
+  return !!data?.length
+}
+
+/** The contractors this building works with: named in its routing, or already given an issue by the committee. */
+async function buildingVendors(svc: Svc, buildingId: string) {
+  const { data: rules } = await svc.from('issue_routing_rules').select('category, vendor_name')
+    .eq('building_id', buildingId).eq('active', true).not('vendor_name', 'is', null)
+  const { data: past } = await svc.from('issues').select('vendor_name')
+    .eq('building_id', buildingId).eq('handler_kind', 'contractor').not('vendor_name', 'is', null).limit(500)
+  const names = [...new Set([...(rules || []), ...(past || [])].map((r) => String(r.vendor_name || '').trim()).filter(Boolean))]
+  if (!names.length) return { rules: rules || [], vendors: [] as Record<string, any>[] }
+  const { data } = await svc.from('vendors')
+    .select('id, name, category, contact_name, phone, email, contact_channel, is_blacklisted, is_internal').in('name', names)
+  return { rules: rules || [], vendors: (data || []).filter((v) => !v.is_blacklisted && !v.is_internal) as Record<string, any>[] }
+}
+
+/** How a forwarded issue will actually reach the contractor. */
+function vendorReach(v: Record<string, any>) {
+  const channel = String(v.contact_channel || 'auto')
+  const mobile = /^(\+?972|0)5\d{8}$/.test(String(v.phone || '').replace(/[\s-]/g, ''))
+  if (mobile && channel !== 'email' && channel !== 'phone') return 'whatsapp'
+  if (v.email && channel !== 'whatsapp' && channel !== 'phone') return 'email'
+  return v.phone ? 'phone' : 'none'
+}
+
+/**
+ * `forwardTo`: the committee is passing the issue to these contractors. Then
+ * they are the only parties, whatever the issue's route or state.
+ */
+async function buildIssueOpenedParties(svc: Svc, issueId: string, forwardTo?: Record<string, any>[]) {
   const { data: issue } = await svc
     .from('issues')
     .select('id, building_id, unit_id, title, description, category, priority, vendor_id, vendor_name, assigned_to, reported_by, ticket_no, scheduled_date, photo_url, brief_token, route')
@@ -433,6 +470,24 @@ async function buildIssueOpenedParties(svc: ReturnType<typeof serviceClient>, is
   // Who the contractor calls to get in. Needed by the vendor template and by
   // any standing routing address, so it is built once, outside the branch.
   const contact = [memberName, memberPhone].filter(Boolean).join(' ') || buildingName || 'ועד הבית'
+
+  if (forwardTo) {
+    const { data: m } = memberId ? await svc.from('unit_residents').select('last_name').eq('id', memberId).maybeSingle() : { data: null }
+    // A contractor gets the member's family name and phone, never a first name.
+    const who = [m?.last_name ? `משפחת ${m.last_name}` : 'ועד הבית', memberPhone].filter(Boolean).join(' ')
+    const what = [issue.title, issue.description].map((x) => String(x || '').trim()).filter(Boolean).join(' — ')
+    const link = issue.brief_token ? ` | פרטים ותמונות: https://app.vaad1.co.il/brief/${issue.brief_token}` : ''
+    const to: Party[] = forwardTo.map((v) => {
+      const channel = String(v.contact_channel || 'auto')
+      return {
+        id: 'handler', role: 'גורם מטפל', channel, name: String(v.name || 'ספק'), phone: String(v.phone || ''),
+        email: channel === 'whatsapp' || channel === 'phone' ? '' : String(v.email || ''),
+        audience: 'vendor', templateKey: 'vendor_issue_dispatch',
+        variables: [vendorGreeting(v), buildingAddress, mark(`${issue.ticket_no ? `#${issue.ticket_no} ` : ''}${what}${link}`), who],
+      }
+    })
+    return { issue, buildingName, buildingAddress, unitLabel, committeeFlat, contact: who, parties: to }
+  }
 
   // 3. Whoever is meant to fix it — but only once the committee has handed the
   //    issue on. With service plans in place a new issue waits for that
@@ -612,11 +667,38 @@ Deno.serve(async (req) => {
       })
     }
 
+    // ── vendor_forward_options — the building's contractors, the suggested one
+    // and the exact message each would get. Sends nothing. ──
+    if (body.template === 'vendor_forward_options' && body.issueId) {
+      const { data: i } = await supabase.from('issues').select('building_id, title, description, category, priority').eq('id', String(body.issueId)).maybeSingle()
+      if (!i) return json({ error: 'issue_not_found' }, 404)
+      if (!(await mayActFor(supabase, caller, String(i.building_id || '')))) return json({ error: 'forbidden' }, 403)
+      const { vendors, rules } = await buildingVendors(supabase, i.building_id)
+      const built = await buildIssueOpenedParties(supabase, String(body.issueId), vendors)
+      const { data: t } = await supabase.from('message_templates').select('body').eq('key', 'vendor_issue_dispatch').maybeSingle()
+      return json({
+        ok: true,
+        suggestedId: suggestBuildingVendor(i, vendors, rules)?.id || null,
+        vendors: vendors.map((v, n) => ({
+          id: v.id, name: v.name, category: v.category, contact: v.contact_name || '', phone: v.phone || '', email: v.email || '', how: vendorReach(v),
+          preview: String(t?.body || '').replace(/\{\{(\d+)\}\}/g, (_: string, k: string) => String(built?.parties[n]?.variables[Number(k) - 1] || '').replace(/\s+/g, ' ').trim()),
+        })),
+      })
+    }
+
     // ── Template: issue_opened — tell the reporter, the responsible board
     // member and the handler that a fault was opened. A resident may trigger
     // it only for their OWN report; content and recipients are server-built. ──
     if (body.template === 'issue_opened' && body.issueId) {
-      const built = await buildIssueOpenedParties(supabase, String(body.issueId))
+      let forwardTo: Record<string, any>[] | undefined
+      if (body.vendorId) {
+        const { data: i } = await supabase.from('issues').select('building_id').eq('id', String(body.issueId)).maybeSingle()
+        if (!i) return json({ error: 'issue_not_found' }, 404)
+        if (!(await mayActFor(supabase, caller, String(i.building_id || '')))) return json({ error: 'forbidden' }, 403)
+        forwardTo = (await buildingVendors(supabase, i.building_id)).vendors.filter((v) => v.id === String(body.vendorId))
+        if (!forwardTo.length) return json({ error: 'not_a_building_vendor' }, 400)
+      }
+      const built = await buildIssueOpenedParties(supabase, String(body.issueId), forwardTo)
       if (!built) return json({ error: 'issue_not_found' }, 404)
       if (!isPrivileged(caller)) {
         const own = caller.kind === 'user' && built.issue.reported_by === caller.uid
@@ -633,7 +715,7 @@ Deno.serve(async (req) => {
             buildingId: built.issue.building_id, unitId: built.issue.unit_id,
           },
           parties: built.parties.map((p) => ({
-            id: p.id, role: p.role, name: p.name, phone: p.phone,
+            id: p.id, role: p.role, name: p.name, phone: p.phone, channel: p.channel,
             hasEmail: !!p.email, audience: p.audience,
             templateKey: p.templateKey, variables: p.variables,
           })),

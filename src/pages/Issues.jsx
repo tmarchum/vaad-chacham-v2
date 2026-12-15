@@ -27,6 +27,7 @@ import { sendOrOpen, isWhatsappSystemEnabled, systemSendWhatsapp } from '@/lib/w
 import { notifyIssueStatus, notifyIssueOpened, notifyIssueDispatch, describeIssueNotified } from '@/lib/notify'
 import { useAuth } from '@/hooks/useAuth'
 import { MgmtForwardButton } from '@/components/issues/MgmtForward'
+import { VendorForwardButton } from '@/components/issues/VendorForward'
 import { mgmtReportedDone } from '@/lib/issueStatus'
 import {
   loadServiceConfig, loadPunchBalance, punchesFor, isOffHours, punchRules,
@@ -132,7 +133,10 @@ const isDone = (s) => DONE_BUCKETS.has(bucketOf(s))
 // An issue a committee member passed to the building's management company reads
 // as theirs on every screen until it is done, whatever its fine status.
 const withMgmt = (iss) => !!(iss.mgmt_forwarded_at ?? iss.mgmtForwardedAt) && !isDone(iss.status)
+// The committee passed it to the building's own contractor, and waits for it.
+const atContractor = (iss) => iss.handler === 'committee' && iss.handler_kind === 'contractor' && iss.stage === 'sent_to_vendor' && !!iss.vendor_name && !isDone(iss.status)
 const statusInfo = (iss) => {
+  if (!withMgmt(iss) && atContractor(iss)) return { ...BUCKET_MAP.in_progress, label: `אצל ${iss.vendor_name}` }
   if (!withMgmt(iss)) return bucketInfo(iss.status)
   // They say it is done; it stays open here until the committee confirms.
   if (mgmtReportedDone(iss)) return { ...BUCKET_MAP.awaiting_payment, label: 'דווח שטופל · ממתין לאישור הוועד' }
@@ -1606,6 +1610,18 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
     toast('הפנייה בטיפול הוועד')
   }, [update])
 
+  // Passed to the building's own contractor: still the committee's issue. A new
+  // one is taken by the same act, so the resident hears once that it is handled.
+  const handleForwardedToVendor = useCallback(async (iss, vendor) => {
+    const fresh = !iss.handler
+    const saved = await update(iss.id, {
+      handler: 'committee', handler_kind: 'contractor', stage: 'sent_to_vendor', status: 'in_progress',
+      vendor_id: vendor.id, vendor_name: vendor.name, vendor_reply: null, vendor_reply_at: null, handled_at: new Date().toISOString(),
+    }, { silent: true })
+    if (saved && fresh) notifyIssueStatus(iss.id, 'acknowledged')
+    return saved
+  }, [update])
+
   // Transfer asks one question (who handles it) and shows the balance and the
   // rules, so the committee always knows what it is spending. The category's
   // routing rule says whether the building has a regular contractor for it.
@@ -2240,6 +2256,8 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
               <DetailRow label="דירה" value={getUnitDisplay(iss.unitId || iss.reportedBy)} />
               <DetailRow label="קטגוריה" value={iss.category} />
               <DetailRow label="תיאור" value={iss.description} />
+              {atContractor(iss) && <DetailRow label="אצל" value={iss.vendor_name} />}
+              {iss.vendor_reply && <DetailRow label="תשובת הספק" value={iss.vendor_reply} />}
               {iss.photo_url && (
                 <a href={iss.photo_url} target="_blank" rel="noopener noreferrer" className="block">
                   <img src={iss.photo_url} alt="תמונת התקלה" className="mt-1 max-h-48 rounded-lg border border-[var(--border)] object-cover" />
@@ -2306,6 +2324,9 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
                   <Button variant="outline" size="sm" onClick={() => handleClose(iss)}>
                     <X className="h-3.5 w-3.5" /> סגור
                   </Button>
+                )}
+                {isCommitteeUser && iss.handler !== 'management' && !isDone(iss.status) && !['manage', 'watch'].includes(flowFor(iss, svc)) && (
+                  <VendorForwardButton key={`v-${iss.id}`} issue={iss} onForwarded={(v) => handleForwardedToVendor(iss, v)} />
                 )}
                 {/* Rarely needed: kept out of the way, behind "⋯". */}
                 {/* Temporary: the building's management company takes its work in its own system. */}

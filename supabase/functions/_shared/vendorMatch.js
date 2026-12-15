@@ -134,6 +134,26 @@ export function rankVendorsForIssue(issue, vendors, opts = {}) {
     .sort((a, b) => b.score - a.score)
 }
 
+const CLEANING = /מלוכלכ|מלוכלך|לכלוך|ניקיון|נקיון|ניקוי|לנקות|שטיפה|לשטוף|ריח|מסריח/
+
+/**
+ * Which of the building's own contractors an issue most likely belongs to.
+ * The category's standing contractor first; then the words of the issue, since
+ * a dirty garbage chute is the cleaner's and a stuck one is not. Null when
+ * nothing fits: a wrong default is worse than one more tap.
+ */
+export function suggestBuildingVendor(issue, vendors, rules) {
+  const rule = (rules || []).find((r) => r.category === issue?.category && r.vendor_name)
+  const standing = rule && (vendors || []).find((v) => v.name === rule.vendor_name)
+  if (standing) return standing
+  const ranked = rankVendorsForIssue(issue, vendors)
+  if (ranked.length) return ranked[0].vendor
+  if (CLEANING.test(`${issue?.title || ''} ${issue?.description || ''}`)) {
+    return (vendors || []).find((v) => /ניקיון|נקיון/.test(v.category || '')) || null
+  }
+  return null
+}
+
 /**
  * How to address a vendor in a message. Names collected from Google are listings
  * ("חשמלאי מוסמך - עדן האזרד", "X | הדברה בתל אביב…"), not what you call a person.
