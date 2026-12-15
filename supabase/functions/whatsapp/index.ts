@@ -119,6 +119,12 @@ async function loadConfig(svc: SupabaseClient) {
   return { integ: (integ || null) as Integ | null, sec: sec || null }
 }
 
+/** Quick-reply buttons that belong to a template, in the order jobs.ts fills them. */
+const TEMPLATE_BUTTONS: Record<string, string[]> = {
+  committee_issue_decision: ['ועד1 תטפל', 'הוועד יטפל'],
+  committee_issue_reminder: ['טופל', 'עדיין בטיפול'],
+}
+
 function graphBase(integ: Integ | null) {
   return `https://graph.facebook.com/${(integ?.graph_version || 'v21.0').trim()}`
 }
@@ -739,14 +745,16 @@ Deno.serve(async (req: Request) => {
           // time comes back "template name already exists", which is how a
           // REJECTED template used to become unrecoverable from the app: the
           // only route left was WhatsApp Manager by hand.
+          const buttons = TEMPLATE_BUTTONS[t.key]
+          const components = buttons ? [component, { type: 'BUTTONS', buttons: buttons.map((text) => ({ type: 'QUICK_REPLY', text })) }] : [component]
           const r = t.meta_id
             ? await graph(integ, token, String(t.meta_id), {
               method: 'POST',
-              body: JSON.stringify({ category: t.category, components: [component] }),
+              body: JSON.stringify({ category: t.category, components }),
             })
             : await graph(integ, token, `${integ.waba_id}/message_templates`, {
               method: 'POST',
-              body: JSON.stringify({ name: t.meta_name, language: t.language || 'he', category: t.category, components: [component] }),
+              body: JSON.stringify({ name: t.meta_name, language: t.language || 'he', category: t.category, components }),
             })
           submitted.push({ key: t.key, ok: r.ok, error: r.ok ? undefined : graphError(r.data) })
           if (r.ok) {

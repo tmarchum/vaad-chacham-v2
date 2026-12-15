@@ -5,7 +5,7 @@ name: Monthly statements to treasurers
 # "automatic sending" switch is on (חשבון ועד1 → חשבון חודשי וגזבר).
 on:
   schedule:
-    - cron: "0 7 1 * *" # 07:00 UTC, 1st of every month
+    - cron: "0 7 1-4 * *" # 07:00 UTC, 1st-4th; sends once, on the first day that is not Shabbat or a holiday
   workflow_dispatch:
 
 jobs:
@@ -18,4 +18,4 @@ jobs:
             "https://stncskqjrmecjckxldvi.supabase.co/functions/v1/billing-statements" \
             -H "x-cron-secret: ${{ secrets.CRON_SECRET }}" \
             -H "Content-Type: application/json" \
-            -d '{}'
+            -d '{"scheduled":${{ github.event_name == 'schedule' }}}'

@@ -4,6 +4,7 @@
 // manually. Numbers are computed deterministically from the DB — no
 // AI-invented figures.
 import { corsHeaders, json, serviceClient, timingSafeEqual } from "../_shared/mod.ts";
+import { ilClock, isFirstOpenDay } from "../_shared/restDays.js";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -32,6 +33,8 @@ Deno.serve(async (req) => {
 
   try {
     const body = await req.json().catch(() => ({}));
+    // Scheduled on the 1st to the 4th: goes out once, on the first day that is not Shabbat or a holiday.
+    if (body.scheduled === true && !isFirstOpenDay(ilClock().day - 1)) return json({ ok: true, skipped: "not_today" });
     const month: string = body.month || prevMonthKey(new Date());
     const onlyBuilding: string | undefined = body.buildingId;
 

@@ -19,6 +19,7 @@
 
 import { corsHeaders, json, serviceClient, timingSafeEqual, identifyCaller, isPrivileged } from '../_shared/mod.ts'
 import { slaDaysFor } from '../_shared/tradeGroups.js'
+import { ilClock, isFirstOpenDay } from '../_shared/restDays.js'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
@@ -69,6 +70,8 @@ Deno.serve(async (req) => {
   try {
     const body = await req.json().catch(() => ({}))
     const dryRun = body.dryRun === true
+    // Scheduled Sunday to Tuesday: goes out once, on the first day that is not a holiday.
+    if (byCron && body.scheduled === true && !isFirstOpenDay(ilClock().dow)) return json({ ok: true, skipped: 'not_today' })
 
     const { data: buildings } = await svc.from('buildings').select('id, name').neq('is_active', false)
     const out: Array<Record<string, unknown>> = []

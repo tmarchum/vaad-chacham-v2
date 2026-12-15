@@ -25,6 +25,7 @@ import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { rankVendorsForIssue, QUOTE_FANOUT, vendorGreeting } from '../_shared/vendorMatch.js'
 import { decideHandling, isDiagnosis, isUrgent, routeFor } from '../_shared/handling.js'
 import { decisionReminderDue, openReminderDue, isReminderTime } from '../_shared/issueTiming.js'
+import { hebrewDate, ilClock, isHeld, isRestTime } from '../_shared/restDays.js'
 import { taskIssueCategory, taskLeadDays } from '../_shared/tradeGroups.js'
 import { buildingInactive, inactiveBuildingIds, primaryPerUnit } from '../_shared/mod.ts'
 
@@ -796,28 +797,32 @@ export async function handleBestQuoteButton(ctx: JobCtx, from: string, payload: 
     status: s.ok ? 'sent' : 'failed', delivery_status: s.ok ? 'sent' : null, external_id: s.wamid, error_message: s.error })
 }
 
-/** Scheduler: requests whose deadline passed go to the committee with what came in. */
+/**
+ * Scheduler: requests whose deadline passed go to the committee with what came in.
+ * On Shabbat and holidays everything that is not urgent waits for the next morning.
+ */
 export async function sweepQuotes(ctx: JobCtx) {
   const { data } = await ctx.svc.from('quotes').select('issue_id')
     .in('stage', BEFORE_AMOUNT).lte('deadline', new Date().toISOString()).not('issue_id', 'is', null).limit(200)
   const all = [...new Set((data || []).map((x) => x.issue_id as string))]
   const { data: liveIssues } = all.length
-    ? await ctx.svc.from('issues').select('id').in('id', all).not('building_id', 'in', await dormantList(ctx))
-    : { data: [] as { id: string }[] }
-  const ids = (liveIssues || []).map((x) => String(x.id))
+    ? await ctx.svc.from('issues').select('id, priority').in('id', all).not('building_id', 'in', await dormantList(ctx))
+    : { data: [] as { id: string; priority: string }[] }
+  const held = isHeld()
+  const ids = (liveIssues || []).filter((x) => !held || isUrgent(x.priority)).map((x) => String(x.id))
   const out: Record<string, unknown>[] = []
   for (const id of ids) out.push({ issueId: id, ...(await pickBest(ctx, id, true)) })
-  const repliesTold = await tellReplies(ctx)
-  const alerted = await alertUnansweredQuestions(ctx)
+  const repliesTold = held ? 0 : await tellReplies(ctx)
+  const alerted = held ? 0 : await alertUnansweredQuestions(ctx)
   const auto = await autoTakeIssues(ctx)
   const openedTold = await sweepOpened(ctx)
-  const closedNotified = await notifyClosed(ctx)
+  const closedNotified = held ? 0 : await notifyClosed(ctx)
   const mgmtDoneTold = await tellMgmtDone(ctx)
   const reminded = await remindCommittee(ctx)
   const vendorsReminded = await remindVendors(ctx)
   const coordinationReminded = await remindCoordination(ctx)
   const tasksReminded = await remindTasks(ctx)
-  return { ok: true, issues: ids.length, results: out, repliesTold, questionsAlerted: alerted, autoTaken: auto, openedTold, closedNotified, mgmtDoneTold, reminded, vendorsReminded, coordinationReminded, tasksReminded }
+  return { ok: true, hebrewDate: hebrewDate(), held, issues: ids.length, results: out, repliesTold, questionsAlerted: alerted, autoTaken: auto, openedTold, closedNotified, mgmtDoneTold, reminded, vendorsReminded, coordinationReminded, tasksReminded }
 }
 
 // ── ועד1 coordinates the chosen vendor ──────────────────────────────────────
@@ -828,6 +833,7 @@ const COORDINATE_REMIND_HOURS = 24
  * day until one is. Email to ועד1 only; nobody in the building is written to.
  */
 async function remindCoordination(ctx: JobCtx) {
+  if (isHeld()) return 0
   const cutoff = new Date(Date.now() - COORDINATE_REMIND_HOURS * 3600 * 1000).toISOString()
   const { data: rows } = await ctx.svc.from('issues')
     .select('id, title, ticket_no, building_id, vendor_id, vendor_name, estimated_cost, coordination_reminded_at').not('building_id', 'in', await dormantList(ctx))
@@ -912,7 +918,7 @@ const AMOUNT_REMIND_HOURS = 3
 
 /** One reminder, AMOUNT_REMIND_HOURS after "interested", while there is still an hour to answer. */
 async function remindVendors(ctx: JobCtx) {
-  if (!ctx.ready) return 0
+  if (!ctx.ready || isRestTime()) return 0
   const now = Date.now()
   const { data: rows } = await ctx.svc.from('quotes').select('*')
     .eq('stage', 'awaiting_amount').is('amount_reminded_at', null).not('issue_id', 'is', null)
@@ -1477,7 +1483,7 @@ async function autoTakeIssues(ctx: JobCtx) {
 async function notifyClosed(ctx: JobCtx) {
   if (!ctx.ready) return 0
   const { data: rows } = await ctx.svc.from('issues').select('id, title, ticket_no, status, unit_id, building_id, closed_notified_at, reopened_at, close_reason, duplicate_of').not('building_id', 'in', await dormantList(ctx))
-    .in('status', DONE).gte('updated_at', new Date(Date.now() - 2 * 86400000).toISOString()).limit(50)
+    .in('status', DONE).gte('updated_at', new Date(Date.now() - 5 * 86400000).toISOString()).limit(50)   // longer than any holiday
   const due = (rows || []).filter((i) => !i.closed_notified_at || (i.reopened_at && new Date(i.reopened_at) > new Date(i.closed_notified_at)))
   const { data: t } = await ctx.svc.from('message_templates').select('*').eq('key', 'resident_issue_update').maybeSingle()
   let sent = 0
@@ -1591,10 +1597,9 @@ async function taskOwner(ctx: JobCtx, buildingId: string, category: string) {
 
 async function remindTasks(ctx: JobCtx) {
   if (!ctx.ready) return 0
-  // Daytime only, never on Shabbat: a reminder is not an emergency.
-  const il = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Jerusalem' }))
-  const hour = il.getHours(), dow = il.getDay()
-  if (hour < 9 || hour >= 19 || dow === 6 || (dow === 5 && hour >= 13)) return 0
+  // Daytime only, never on Shabbat or a holiday: a reminder is not an emergency.
+  const { hour } = ilClock()
+  if (hour < 9 || hour >= 19 || isRestTime()) return 0
   const today = ilToday()
   const horizon = new Date(Date.parse(today + 'T00:00:00Z') + 120 * 86400000).toISOString().slice(0, 10)
   const { data: rows } = await ctx.svc.from('recurring_tasks').select(TASK_COLS).not('building_id', 'in', await dormantList(ctx))

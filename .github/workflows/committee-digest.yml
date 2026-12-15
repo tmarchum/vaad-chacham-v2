@@ -9,7 +9,7 @@ name: Weekly committee digest
 # content is a digest nobody opens.
 on:
   schedule:
-    - cron: "0 5 * * 0" # 05:00 UTC Sunday = 07:00 Israel
+    - cron: "0 5 * * 0-2" # 05:00 UTC Sun-Tue = 07:00 Israel; sends once, on the first day that is not a holiday
   workflow_dispatch:
 
 jobs:
@@ -22,4 +22,4 @@ jobs:
             "https://stncskqjrmecjckxldvi.supabase.co/functions/v1/committee-digest" \
             -H "x-cron-secret: ${{ secrets.CRON_SECRET }}" \
             -H "Content-Type: application/json" \
-            -d '{}'
+            -d '{"scheduled":${{ github.event_name == 'schedule' }}}'

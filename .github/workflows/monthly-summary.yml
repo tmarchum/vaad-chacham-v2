@@ -4,7 +4,7 @@ name: Monthly summary email
 # month. Also runnable manually (Actions → Run workflow).
 on:
   schedule:
-    - cron: "0 8 1 * *" # 08:00 UTC, 1st of every month
+    - cron: "0 8 1-4 * *" # 08:00 UTC, 1st-4th; sends once, on the first day that is not Shabbat or a holiday
   workflow_dispatch:
 
 jobs:
@@ -17,4 +17,4 @@ jobs:
             "https://stncskqjrmecjckxldvi.supabase.co/functions/v1/monthly-summary" \
             -H "x-cron-secret: ${{ secrets.CRON_SECRET }}" \
             -H "Content-Type: application/json" \
-            -d '{}'
+            -d '{"scheduled":${{ github.event_name == 'schedule' }}}'

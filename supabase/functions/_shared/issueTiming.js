@@ -1,7 +1,8 @@
 // When the committee is reminded about an issue. Two urgencies only (regular /
-// urgent), and no reminder at night or on Shabbat except about an urgent issue
-// nobody decided on: its first reminder goes out at any hour.
+// urgent), and no reminder at night, on Shabbat or on a holiday. One exception:
+// the first reminder about an urgent issue nobody decided on goes out at any hour.
 import { isUrgent } from './handling.js'
+import { ilClock, isRestTime } from './restDays.js'
 
 const MIN = 60000, DAY = 24 * 60 * MIN
 
@@ -12,30 +13,16 @@ export const OPEN_REMIND_DAYS = { urgent: 3, regular: 7 }   // taken, still open
 
 const ms = (v) => (v ? new Date(v).getTime() : 0)
 
-/** Hour and weekday (0 = Sunday) in Israel. */
-function ilClock(now) {
-  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Jerusalem', hour: '2-digit', weekday: 'short', hourCycle: 'h23',
-  }).formatToParts(now).map((x) => [x.type, x.value]))
-  return { hour: Number(p.hour), dow: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(p.weekday) }
-}
-
-/** 8:00–20:00, any day. */
-export function isDaytime(now = new Date()) {
-  const { hour } = ilClock(now)
-  return hour >= 8 && hour < 20
-}
-
-/** 8:00–20:00, not from Friday 13:00 through Shabbat. */
+/** 8:00–20:00, not on Shabbat or a holiday nor from 13:00 on the day before. */
 export function isReminderTime(now = new Date()) {
-  const { hour, dow } = ilClock(now)
-  return hour >= 8 && hour < 20 && dow !== 6 && !(dow === 5 && hour >= 13)
+  const { hour } = ilClock(now)
+  return hour >= 8 && hour < 20 && !isRestTime(now)
 }
 
 /** Is a reminder due on an issue nobody decided on? (urgent_reminded_at = the last one) */
 export function decisionReminderDue(iss, now = new Date()) {
   const t = now.getTime(), last = ms(iss.urgent_reminded_at), age = t - ms(iss.created_at)
-  if (isUrgent(iss.priority)) return last ? t - last >= DAY && isDaytime(now) : age >= URGENT_FIRST_MIN * MIN
+  if (isUrgent(iss.priority)) return last ? t - last >= DAY && isReminderTime(now) : age >= URGENT_FIRST_MIN * MIN
   return isReminderTime(now) && (last ? t - last >= REGULAR_AGAIN_DAYS * DAY : age >= REGULAR_FIRST_DAYS * DAY)
 }
 

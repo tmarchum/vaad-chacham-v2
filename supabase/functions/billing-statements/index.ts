@@ -17,6 +17,7 @@
 // both paths: subject / intro / payment / footer come from billing_settings.
 
 import { corsHeaders, json, serviceClient, identifyCaller, timingSafeEqual } from '../_shared/mod.ts'
+import { ilClock, isFirstOpenDay } from '../_shared/restDays.js'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
@@ -102,6 +103,8 @@ Deno.serve(async (req) => {
     const caller = isCron ? null : await identifyCaller(req, svc)
     const isAdmin = caller?.kind === 'user' && caller.role === 'admin'
     if (!isCron && !isAdmin) return json({ error: 'unauthorized' }, 401)
+    // Scheduled on the 1st to the 4th: goes out once, on the first day that is not Shabbat or a holiday.
+    if (isCron && body.scheduled === true && !isFirstOpenDay(ilClock().day - 1)) return json({ ok: true, skipped: 'not_today' })
 
     const period: string = /^\d{4}-\d{2}$/.test(String(body.period || '')) ? body.period : prevPeriod()
 
