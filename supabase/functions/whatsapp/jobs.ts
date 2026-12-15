@@ -1071,6 +1071,14 @@ async function tellCommittee(ctx: JobCtx, iss: Record<string, any>, text: string
   const { data: b } = await ctx.svc.from('buildings').select('name').eq('id', iss.building_id).maybeSingle()
   const { data: tpl } = await ctx.svc.from('message_templates').select('*').eq('key', 'committee_issue_opened').maybeSingle()
   const { data: u } = iss.unit_id ? await ctx.svc.from('units').select('number').eq('id', iss.unit_id).maybeSingle() : { data: null }
+  // The committee knows a flat by number + family name; a number alone sends them looking.
+  const { data: rs } = iss.unit_id ? await ctx.svc.from('unit_residents').select('last_name, is_primary').eq('unit_id', iss.unit_id).eq('archived', false) : { data: null }
+  const family = String((rs?.find((r) => r.is_primary) || rs?.[0])?.last_name || '').trim()
+  const flat = u?.number ? `${u.number}${family ? ` — ${family}` : ''}` : ''
+  if (flat) {
+    const hello = 'שלום, כאן ועד1.\n'
+    text = text.startsWith(hello) ? `${hello}דירה ${flat}\n${text.slice(hello.length)}` : `${text}\nדירה ${flat}`
+  }
   const { data: altRow } = alt ? await ctx.svc.from('message_templates').select('*').eq('key', alt.key).maybeSingle() : { data: null }
   const own = alt && altRow?.active !== false && altRow?.meta_status === 'APPROVED' ? altRow : null
   let sent = 0
@@ -1089,7 +1097,7 @@ async function tellCommittee(ctx: JobCtx, iss: Record<string, any>, text: string
       const greet = me?.last_name ? `משפחת ${me.last_name}` : 'חבר ועד'
       const use = own || tpl
       const vars = (own ? alt!.vars(greet, b?.name || 'הבניין') : [greet, b?.name || 'הבניין', iss.category || 'כללי',
-        `${whatOf(iss)} — ${line}`, u?.number ? `דירה ${u.number}` : '—']).map(ctx.cleanParam)
+        `${whatOf(iss)} — ${line}`, flat || '—']).map(ctx.cleanParam)
       body = ctx.render(use.body, vars)
       payload = { messaging_product: 'whatsapp', to, type: 'template', template: { name: use.meta_name, language: { code: use.language || 'he' },
         components: [{ type: 'body', parameters: vars.map((t) => ({ type: 'text', text: t })) },

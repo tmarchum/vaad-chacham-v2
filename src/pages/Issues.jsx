@@ -295,6 +295,7 @@ const PRIORITY_ACCENT = {
 
 const IssueCard = React.memo(function IssueCard({
   iss,
+  unit,
   issueQuotes,
   buildingName,
   accompanier,
@@ -418,6 +419,7 @@ const IssueCard = React.memo(function IssueCard({
           {(iss.ticket_no ?? iss.ticketNo) && <span className="text-[var(--primary)] font-bold num-tabular">#{iss.ticket_no ?? iss.ticketNo} </span>}
           {iss.title}
         </h3>
+        {unit && <p className="text-[12px] font-semibold text-[var(--text-secondary)] mb-1">{unit.label}</p>}
         {iss.description && <p className="text-[12px] text-[var(--text-muted)] line-clamp-2 mb-3">{iss.description}</p>}
         <div className="flex items-center gap-3 mb-3">
           {slaBadge}
@@ -943,6 +945,8 @@ function Issues() {
 
   // Helpers
   const getUnitDisplay = (unitId) => {
+    // Flat number + family name, as everywhere else.
+    if (dir.byId[unitId]) return dir.byId[unitId].label
     const unit = unitMap[unitId]
     if (!unit) return ''
     return `דירה ${unit.unit_number || unit.number}`
@@ -2151,6 +2155,7 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
               <IssueCard
                 key={iss.id}
                 iss={iss}
+                unit={dir.byId[iss.unitId]}
                 issueQuotes={quotesByIssue[iss.id] || []}
                 buildingName={null}
                 accompanier={memberNameById[iss.assigned_to]}
@@ -2192,6 +2197,7 @@ ${analysis ? `🔍 *אבחון:* ${analysis.diagnosis}
                       <IssueCard
                         key={iss.id}
                         iss={iss}
+                        unit={dir.byId[iss.unitId]}
                         issueQuotes={quotesByIssue[iss.id] || []}
                         buildingName={null}
                         accompanier={memberNameById[iss.assigned_to]}

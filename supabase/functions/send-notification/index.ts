@@ -354,6 +354,7 @@ async function buildIssueOpenedParties(svc: ReturnType<typeof serviceClient>, is
     unitLabel = u?.number ? `דירה ${u.number}` : ''
   }
 
+  let committeeFlat = ''   // number + family name; for the committee only, never for a contractor
   const parties: Party[] = []
   // A routed issue (migration 072): the WhatsApp server tells the committee and
   // the standing contractor itself, so this fan-out is the reporter's only.
@@ -375,6 +376,8 @@ async function buildIssueOpenedParties(svc: ReturnType<typeof serviceClient>, is
       .eq('unit_id', issue.unit_id)
       .eq('archived', false)
     const r = residents?.find((x) => x.is_primary) || residents?.[0]
+    const family = String(r?.last_name || '').trim()
+    committeeFlat = unitLabel.replace(/^דירה /, '') + (unitLabel && family ? ` — ${family}` : '')
     if (r) {
       parties.push({
         id: 'reporter', role: 'דייר מדווח',
@@ -413,7 +416,7 @@ async function buildIssueOpenedParties(svc: ReturnType<typeof serviceClient>, is
         name: memberName, phone: m.phone || '', email: m.email || '',
         audience: 'resident', templateKey: 'committee_issue_opened',
         variables: [memberName, buildingName, String(issue.category || 'כללי'),
-          mark(String(issue.description || issue.title || '')), unitLabel || '—'],
+          mark(String(issue.description || issue.title || '')), committeeFlat || '—'],
         pushTo: (m.user_id as string) || null,
       })
     }
@@ -485,7 +488,7 @@ async function buildIssueOpenedParties(svc: ReturnType<typeof serviceClient>, is
     return true
   })
 
-  return { issue, buildingName, buildingAddress, unitLabel, contact, parties: deduped }
+  return { issue, buildingName, buildingAddress, unitLabel, committeeFlat, contact, parties: deduped }
 }
 
 const ISSUE_OPENED_COPY: Record<string, { headline: string; lead: string; subject: (t: string) => string }> = {
@@ -648,7 +651,8 @@ Deno.serve(async (req) => {
         // drive over; residents already know where they live.
         const external = p.id === 'routing_email' || p.id === 'handler'
         const html = issueOpenedHtml(
-          copy.headline, copy.lead, built.issue, built.buildingName, built.unitLabel,
+          copy.headline, copy.lead, built.issue, built.buildingName,
+          p.id === 'committee' ? built.committeeFlat || built.unitLabel : built.unitLabel,
           external ? { address: built.buildingAddress, contact: built.contact } : {},
         )
 
