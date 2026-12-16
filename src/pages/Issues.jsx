@@ -28,7 +28,7 @@ import { notifyIssueStatus, notifyIssueOpened, notifyIssueDispatch, describeIssu
 import { useAuth } from '@/hooks/useAuth'
 import { MgmtForwardButton } from '@/components/issues/MgmtForward'
 import { VendorForwardButton } from '@/components/issues/VendorForward'
-import { mgmtReportedDone } from '@/lib/issueStatus'
+import { issueHolder, holderLabel } from '@/lib/issueStatus'
 import {
   loadServiceConfig, loadPunchBalance, punchesFor, isOffHours, punchRules,
   loadBuildingBilling, loadPriceLists, partLineTotal,
@@ -130,18 +130,15 @@ const BUCKET_TO_STATUS = {
 // Buckets that count as "done" — excluded from SLA timers and "ללא מלווה" nags.
 const DONE_BUCKETS = new Set(['awaiting_payment', 'closed', 'rejected'])
 const isDone = (s) => DONE_BUCKETS.has(bucketOf(s))
-// An issue a committee member passed to the building's management company reads
-// as theirs on every screen until it is done, whatever its fine status.
-const withMgmt = (iss) => !!(iss.mgmt_forwarded_at ?? iss.mgmtForwardedAt) && !isDone(iss.status)
 // The committee passed it to the building's own contractor, and waits for it.
-const atContractor = (iss) => iss.handler === 'committee' && iss.handler_kind === 'contractor' && iss.stage === 'sent_to_vendor' && !!iss.vendor_name && !isDone(iss.status)
+const atContractor = (iss) => !isDone(iss.status) && issueHolder(iss) === 'contractor'
 const statusInfo = (iss) => {
   if (iss.duplicate_of && bucketOf(iss.status) === 'rejected') return { ...BUCKET_MAP.rejected, label: 'אוחדה' }
-  if (!withMgmt(iss) && atContractor(iss)) return { ...BUCKET_MAP.in_progress, label: `אצל ${iss.vendor_name}` }
-  if (!withMgmt(iss)) return bucketInfo(iss.status)
-  // They say it is done; it stays open here until the committee confirms.
-  if (mgmtReportedDone(iss)) return { ...BUCKET_MAP.awaiting_payment, label: 'דווח שטופל · ממתין לאישור הוועד' }
-  return { ...BUCKET_MAP.in_progress, label: 'בטיפול חברת הניהול' }
+  // Passed on, it reads as theirs on every screen until it is done here.
+  const label = isDone(iss.status) ? null : holderLabel(iss)
+  if (!label) return bucketInfo(iss.status)
+  // They closed it on their side: here it stays open until the committee decides.
+  return { ...(issueHolder(iss) === 'mgmt_closed' ? BUCKET_MAP.awaiting_payment : BUCKET_MAP.in_progress), label }
 }
 
 // Which set of actions an issue offers.

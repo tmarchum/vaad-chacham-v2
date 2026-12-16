@@ -134,7 +134,7 @@ export function rankVendorsForIssue(issue, vendors, opts = {}) {
     .sort((a, b) => b.score - a.score)
 }
 
-const CLEANING = /מלוכלכ|מלוכלך|לכלוך|ניקיון|נקיון|ניקוי|לנקות|שטיפה|לשטוף|ריח|מסריח/
+const CLEANING = /מלוכלכ|מלוכלך|לכלוך|ניקיון|נקיון|ניקוי|לנקות|שטיפה|לשטוף|ריח|מסריח|פינוי|לפנות את/
 
 /**
  * Which of the building's own contractors an issue most likely belongs to.

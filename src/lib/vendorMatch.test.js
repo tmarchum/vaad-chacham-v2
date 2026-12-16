@@ -58,6 +58,9 @@ describe('suggestBuildingVendor', () => {
   it('sends a dirty garbage chute to the cleaner, whatever its category', () => {
     expect(pick({ category: 'פיר אשפה', title: 'פיר אשפה ימני מלוכלך' })).toBe('n')
   })
+  it('sends sand and leaves in the drains to the cleaner', () => {
+    expect(pick({ category: 'שערים, דלתות וחניה', title: 'פינוי חול ועלים', description: 'צריך לפנות את החול והעלים מתעלות הניקוז' })).toBe('n')
+  })
   it('suggests nobody for a stuck chute or a burnt lamp', () => {
     expect(pick({ category: 'פיר אשפה', title: 'פיר אשפה תקוע' })).toBe(null)
     expect(pick({ category: 'פיר אשפה', title: 'מנורה שרופה בפיר אשפה' })).toBe(null)

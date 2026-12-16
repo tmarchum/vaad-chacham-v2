@@ -26,6 +26,7 @@ import { rankVendorsForIssue, QUOTE_FANOUT, vendorGreeting } from '../_shared/ve
 import { decideHandling, isDiagnosis, isUrgent, routeFor } from '../_shared/handling.js'
 import { decisionReminderDue, openReminderDue, isReminderTime } from '../_shared/issueTiming.js'
 import { hebrewDate, ilClock, isHeld, isRestTime } from '../_shared/restDays.js'
+import { issueHolder } from '../_shared/issueHolder.js'
 import { taskIssueCategory, taskLeadDays } from '../_shared/tradeGroups.js'
 import { buildingInactive, inactiveBuildingIds, primaryPerUnit } from '../_shared/mod.ts'
 
@@ -1513,7 +1514,7 @@ async function notifyClosed(ctx: JobCtx) {
 /** An issue the committee took on or passed on, still open: "טופלה?" — weekly, urgent every three days. */
 async function remindCommittee(ctx: JobCtx) {
   if (!ctx.ready || !isReminderTime()) return 0
-  const { data: rows } = await ctx.svc.from('issues').select(ISSUE_COLS + ', handled_at, committee_reminded_at, mgmt_forwarded_at').not('building_id', 'in', await dormantList(ctx))
+  const { data: rows } = await ctx.svc.from('issues').select(ISSUE_COLS + ', handled_at, committee_reminded_at, mgmt_forwarded_at, mgmt_status, mgmt_resolved_at').not('building_id', 'in', await dormantList(ctx))
     .or('handler.eq.committee,handler_kind.eq.contractor').not('status', 'in', `(${DONE.join(',')})`)
     .not('handled_at', 'is', null).order('handled_at').limit(300)
   let sent = 0
@@ -1524,8 +1525,9 @@ async function remindCommittee(ctx: JobCtx) {
       .select('id').maybeSingle()
     if (!mine) continue
     const days = Math.floor((Date.now() - new Date(i.handled_at).getTime()) / 86400000)
-    const holder = i.mgmt_forwarded_at ? 'חברת הניהול' : i.handler_kind === 'contractor' && i.vendor_name ? String(i.vendor_name) : ''
-    const state = `בטיפול${holder ? ` אצל ${holder}` : ''} כבר ${days} ימים`
+    const at = issueHolder(i)
+    const holder = at === 'management' ? 'חברת הניהול' : at !== 'mgmt_closed' && i.handler_kind === 'contractor' && i.vendor_name ? String(i.vendor_name) : ''
+    const state = at === 'mgmt_closed' ? `פתוחה כבר ${days} ימים, וחברת הניהול סגרה אותה אצלה` : `בטיפול${holder ? ` אצל ${holder}` : ''} כבר ${days} ימים`
     const urgent = isUrgent(i.priority)
     sent += await tellCommittee(ctx, i, `שלום, כאן ועד1.\nהפנייה${urgent ? ' הדחופה' : ''} *${whatOf(i)}* ${state}. טופלה?`,
       `תזכורת: ${state}. טופלה? אפשר לסמן באפליקציה.`, `תזכורת לוועד: ${whatOf(i)}`,
@@ -1536,26 +1538,28 @@ async function remindCommittee(ctx: JobCtx) {
 }
 
 /**
- * The management company reported an issue we passed to it as done: the member
- * in charge is told once, and closes it (or not) with one tap. It stays open here.
+ * The management company closed an issue we passed to it. They also close what
+ * they refuse to do, so the message quotes them and never says it was handled.
+ * The member in charge is told once and decides; nothing closes by itself.
  */
 async function tellMgmtDone(ctx: JobCtx) {
   if (!ctx.ready || !isReminderTime()) return 0
-  const { data: rows } = await ctx.svc.from('issues').select(ISSUE_COLS + ', mgmt_done_note').not('building_id', 'in', await dormantList(ctx))
+  const { data: rows } = await ctx.svc.from('issues').select(ISSUE_COLS + ', mgmt_done_note, mgmt_forwarded_at, mgmt_status, mgmt_resolved_at, handled_at').not('building_id', 'in', await dormantList(ctx))
     .not('mgmt_forwarded_at', 'is', null).is('mgmt_done_told_at', null).not('status', 'in', `(${DONE.join(',')})`)
     .or('mgmt_resolved_at.not.is.null,mgmt_status.eq.2').limit(30)
   let sent = 0
   for (const i of (rows || []) as Record<string, any>[]) {
+    if (issueHolder(i) !== 'mgmt_closed') continue   // meanwhile passed to a contractor
     const now = new Date().toISOString()
     // The "handled?" reminder counts from here, so the two never arrive together.
     const { data: mine } = await ctx.svc.from('issues').update({ mgmt_done_told_at: now, committee_reminded_at: now })
       .eq('id', i.id).is('mgmt_done_told_at', null).select('id').maybeSingle()
     if (!mine) continue
     const note = String(i.mgmt_done_note || '').trim().slice(0, 300)
-    const said = note ? `: ${note}` : ''
-    sent += await tellCommittee(ctx, i, `שלום, כאן ועד1.\nחברת הניהול דיווחה שהפנייה *${whatOf(i)}* טופלה${said}.\nלסגור אותה?`,
-      `חברת הניהול דיווחה שטופלה${said}. לאישור וסגירה באפליקציה.`, `חברת הניהול דיווחה שטופל: ${whatOf(i)}`,
-      [['טופל', `cr:${i.id}:done`], ['עדיין בטיפול', `cr:${i.id}:open`]], reminderTpl(i, `חברת הניהול דיווחה שטופלה${said}.`))
+    const said = note ? `הם כתבו: "${note}"` : 'הם לא כתבו מה נעשה'
+    sent += await tellCommittee(ctx, i, `שלום, כאן ועד1.\nחברת הניהול סגרה אצלה את הפנייה *${whatOf(i)}*.\n${said}.\n\nהטיפול בוצע? אצלנו הפנייה פתוחה עד שתסגרו אותה.`,
+      `חברת הניהול סגרה אצלה. ${said}. הטיפול בוצע? אצלנו היא פתוחה עד שתסגרו.`, `חברת הניהול סגרה אצלה: ${whatOf(i)}`,
+      [['טופל', `cr:${i.id}:done`], ['לא טופל', `cr:${i.id}:open`]], reminderTpl(i, `חברת הניהול סגרה אצלה. ${said}.`))
   }
   return sent
 }
@@ -1569,7 +1573,10 @@ export async function handleReminderButton(ctx: JobCtx, from: string, payload: s
     text = res === 'ok' ? '✅ נרשם שהפנייה טופלה ונסגרה. הדייר שדיווח יקבל עדכון.'
       : res === 'already_closed' ? 'הפנייה כבר סגורה.' : res === 'forbidden' ? 'רק חברי ועד הבניין יכולים לסגור פנייה.' : 'לא הצלחנו לסגור. אפשר לסגור באפליקציה.'
   } else {
-    text = 'רשמנו. נזכיר שוב בהמשך.'
+    const { data: i } = await ctx.svc.from('issues').select('handler, handler_kind, stage, vendor_name, handled_at, mgmt_forwarded_at, mgmt_status, mgmt_resolved_at').eq('id', issueId).maybeSingle()
+    text = i && issueHolder(i) === 'mgmt_closed'
+      ? 'רשמנו, הפנייה נשארת פתוחה. אפשר להעביר אותה לספק אחר של הבניין, למשל לחברת הניקיון: באפליקציה, בתוך הפנייה, "העבר לספק של הבניין".'
+      : 'רשמנו. נזכיר שוב בהמשך.'
   }
   if (!ctx.ready) return
   const s = await ctx.send({ messaging_product: 'whatsapp', to: from, type: 'text', text: { body: text } })

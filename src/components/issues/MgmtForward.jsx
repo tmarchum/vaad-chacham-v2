@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { toast, toastError } from '@/lib/toast'
-import { mgmtReportedDone } from '@/lib/issueStatus'
+import { mgmtClosed } from '@/lib/issueStatus'
 import { Loader2, Send, Check, RefreshCw } from 'lucide-react'
 
 // Temporary bridge to the management company's own system (DARIMPO). The
@@ -131,10 +131,10 @@ export function MgmtForwardSettings({ buildingId }) {
 
 /** On one issue: pass it to the management company, once, after a short confirmation. */
 // Where the management company stands on a fault that was passed to it. Read
-// back twice a day, and on demand here. It never closes the issue: when they
-// say it is handled, the committee still decides.
-// Their three states, as their screen orders them; 2 or a handling date = handled.
-const THEIR_STATE = { 0: 'פתוחה', 1: 'בטיפול', 2: 'טופלה' }
+// back twice a day, and on demand here. It never closes the issue: they also
+// close what they refuse to do, so the committee checks and decides.
+// Their three states, as their screen orders them; 2 or a handling date = closed there.
+const THEIR_STATE = { 0: 'פתוחה', 1: 'בטיפול', 2: 'סגורה' }
 const day = (iso) => new Date(iso).toLocaleDateString('he-IL', { day: 'numeric', month: 'numeric' })
 
 function MgmtState({ issue, sentRef }) {
@@ -147,7 +147,7 @@ function MgmtState({ issue, sentRef }) {
     mgmt_done_note: issue.mgmt_done_note ?? issue.mgmtDoneNote,
     mgmt_synced_at: issue.mgmt_synced_at ?? issue.mgmtSyncedAt,
   }
-  const done = mgmtReportedDone(cur)
+  const done = mgmtClosed(cur)
   const known = cur.mgmt_status !== null && cur.mgmt_status !== undefined
 
   const refresh = async () => {
@@ -171,14 +171,14 @@ function MgmtState({ issue, sentRef }) {
       </div>
       {done ? (
         <p className="font-bold text-[var(--text-primary)]">
-          חברת הניהול דיווחה שטופל{cur.mgmt_resolved_at ? ` ב-${day(cur.mgmt_resolved_at)}` : ''}. ממתין לאישור הוועד.
+          חברת הניהול סגרה את הפנייה אצלה{cur.mgmt_resolved_at ? ` ב-${day(cur.mgmt_resolved_at)}` : ''}. אצלנו היא פתוחה עד שהוועד יסגור.
         </p>
       ) : known ? (
         <p>אצל חברת הניהול: {THEIR_STATE[cur.mgmt_status] || `מצב ${cur.mgmt_status}`}</p>
       ) : (
         <p className="text-[var(--text-muted)]">המצב אצל חברת הניהול עוד לא נקרא.</p>
       )}
-      {cur.mgmt_done_note && <p className="text-[var(--text-secondary)]">מה נעשה: {cur.mgmt_done_note}</p>}
+      {cur.mgmt_done_note && <p className="text-[var(--text-secondary)]">הם כתבו: {cur.mgmt_done_note}</p>}
       {cur.mgmt_synced_at && <p className="text-[11px] text-[var(--text-muted)]">נבדק לאחרונה {new Date(cur.mgmt_synced_at).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' })}</p>}
     </div>
   )
