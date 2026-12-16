@@ -13,6 +13,7 @@
 // a lookup error, or a null/disabled value all block.
 
 import { corsHeaders, json, serviceClient, identifyCaller, isPrivileged, buildingInactive } from '../_shared/mod.ts'
+import { issueContact } from '../_shared/issueContact.js'
 import { sendPushToUser, sendPushToUsers } from '../_shared/push.ts'
 import { suggestBuildingVendor, vendorGreeting } from '../_shared/vendorMatch.js'
 
@@ -438,14 +439,12 @@ async function buildIssueOpenedParties(svc: Svc, issueId: string, forwardTo?: Re
   }
   const memberId = String(issue.assigned_to || rule?.assigned_to || '').trim()
   let memberName = ''
-  let memberPhone = ''
   if (memberId) {
     const { data: m } = await svc.from('unit_residents')
       .select('first_name, last_name, email, phone, user_id')
       .eq('id', memberId).maybeSingle()
     if (m) {
       memberName = fullName(m) || 'חבר ועד'
-      memberPhone = m.phone || ''
       if (!serverRouted) parties.push({
         id: 'committee', role: 'חבר ועד אחראי',
         name: memberName, phone: m.phone || '', email: m.email || '',
@@ -467,12 +466,10 @@ async function buildIssueOpenedParties(svc: Svc, issueId: string, forwardTo?: Re
 
   // Who the contractor calls to get in. Needed by the vendor template and by
   // any standing routing address, so it is built once, outside the branch.
-  const contact = [memberName, memberPhone].filter(Boolean).join(' ') || buildingName || 'ועד הבית'
+  // Whoever comes to fix it talks to the resident who opened it.
+  const contact = await issueContact(svc, issueId)
 
   if (forwardTo) {
-    const { data: m } = memberId ? await svc.from('unit_residents').select('last_name').eq('id', memberId).maybeSingle() : { data: null }
-    // A contractor gets the member's family name and phone, never a first name.
-    const who = [m?.last_name ? `משפחת ${m.last_name}` : 'ועד הבית', memberPhone].filter(Boolean).join(' ')
     const what = [issue.title, issue.description].map((x) => String(x || '').trim()).filter(Boolean).join(' — ')
     const link = issue.brief_token ? ` | פרטים ותמונות: https://app.vaad1.co.il/brief/${issue.brief_token}` : ''
     const to: Party[] = forwardTo.map((v) => {
@@ -481,10 +478,10 @@ async function buildIssueOpenedParties(svc: Svc, issueId: string, forwardTo?: Re
         id: 'handler', role: 'גורם מטפל', channel, name: String(v.name || 'ספק'), phone: String(v.phone || ''),
         email: channel === 'whatsapp' || channel === 'phone' ? '' : String(v.email || ''),
         audience: 'vendor', templateKey: 'vendor_issue_dispatch',
-        variables: [vendorGreeting(v), buildingAddress, mark(`${issue.ticket_no ? `#${issue.ticket_no} ` : ''}${what}${link}`), who],
+        variables: [vendorGreeting(v), buildingAddress, mark(`${issue.ticket_no ? `#${issue.ticket_no} ` : ''}${what}${link}`), contact],
       }
     })
-    return { issue, buildingName, buildingAddress, unitLabel, committeeFlat, contact: who, parties: to }
+    return { issue, buildingName, buildingAddress, unitLabel, committeeFlat, contact, parties: to }
   }
 
   // 3. Whoever is meant to fix it — but only once the committee has handed the
@@ -733,7 +730,7 @@ Deno.serve(async (req) => {
         if (skip.has(p.id)) { results.push({ id: p.id, skipped: true }); continue }
         const copy = ISSUE_OPENED_COPY[p.id] || ISSUE_OPENED_COPY.routing_email
         const subject = withTicket(copy.subject(String(built.issue.title || '')), built.issue.ticket_no)
-        // The address and a committee contact only matter to whoever has to
+        // The address and who to call only matter to whoever has to
         // drive over; residents already know where they live.
         const external = p.id === 'routing_email' || p.id === 'handler'
         const html = issueOpenedHtml(

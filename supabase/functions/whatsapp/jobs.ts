@@ -27,6 +27,7 @@ import { decideHandling, isDiagnosis, isUrgent, routeFor } from '../_shared/hand
 import { decisionReminderDue, openReminderDue, isReminderTime } from '../_shared/issueTiming.js'
 import { hebrewDate, ilClock, isHeld, isRestTime } from '../_shared/restDays.js'
 import { issueHolder } from '../_shared/issueHolder.js'
+import { issueContact } from '../_shared/issueContact.js'
 import { taskIssueCategory, taskLeadDays } from '../_shared/tradeGroups.js'
 import { buildingInactive, inactiveBuildingIds, primaryPerUnit } from '../_shared/mod.ts'
 
@@ -1298,7 +1299,7 @@ async function dispatchContractor(ctx: JobCtx, iss: Record<string, any>, b: Reco
     const { data: t } = await ctx.svc.from('message_templates').select('*').eq('key', 'vendor_issue_dispatch').maybeSingle()
     const { data: ib } = await ctx.svc.from('issues').select('brief_token').eq('id', iss.id).maybeSingle()
     const link = briefLink(ib?.brief_token || null)
-    const contact = await committeeContact(ctx, iss)
+    const contact = await issueContact(ctx.svc, iss.id)
     if (t?.meta_status === 'APPROVED') {
       const vars = [vendorGreeting(v), addressOf(b), `${isUrgent(iss.priority) ? 'דחוף — ' : ''}${[iss.title, iss.description].filter(Boolean).join(' — ')}${link ? ` | פרטים ותמונות: ${link}` : ''}`, contact].map(ctx.cleanParam)
       const r = await ctx.send({ messaging_product: 'whatsapp', to, type: 'template', template: { name: t.meta_name, language: { code: t.language || 'he' },
@@ -1315,15 +1316,6 @@ async function dispatchContractor(ctx: JobCtx, iss: Record<string, any>, b: Reco
     return 'צריך להעביר ידנית — ועד1 עודכנה'
   }
   return ways.join(' ו')
-}
-
-/** Who the contractor calls to get in: the member in charge — surname + phone. */
-async function committeeContact(ctx: JobCtx, iss: Record<string, any>) {
-  if (iss.assigned_to) {
-    const { data: m } = await ctx.svc.from('unit_residents').select('last_name, phone').eq('id', iss.assigned_to).maybeSingle()
-    if (m) return [m.last_name ? `משפחת ${m.last_name}` : 'ועד הבית', m.phone].filter(Boolean).join(' ')
-  }
-  return 'ועד הבית'
 }
 
 // ── ועד1 decides ────────────────────────────────────────────────────────────
