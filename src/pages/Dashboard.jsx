@@ -89,9 +89,9 @@ function Dashboard() {
   const [openPolls, setOpenPolls] = useState(0)
   useEffect(() => {
     if (!bid) return
-    supabase.from('bank_transactions').select('date').eq('building_id', bid)
-      .order('date', { ascending: false }).limit(1)
-      .then(({ data, error }) => setLastBankDate(error ? undefined : (data?.[0]?.date || null)))
+    supabase.from('bank_transactions').select('transaction_date').eq('building_id', bid)
+      .order('transaction_date', { ascending: false }).limit(1)
+      .then(({ data, error }) => setLastBankDate(error ? undefined : (data?.[0]?.transaction_date || null)))
     supabase.from('polls').select('id', { count: 'exact', head: true }).eq('building_id', bid).eq('status', 'open')
       .then(({ count, error }) => setOpenPolls(error ? 0 : count || 0))
   }, [bid])
