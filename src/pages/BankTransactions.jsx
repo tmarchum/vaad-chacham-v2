@@ -8,6 +8,8 @@ import { Select } from '@/components/ui/select'
 import { TabGroup } from '@/components/ui/tabs'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { EmptyState } from '@/components/common/EmptyState'
+import { BankUpload } from '@/components/billing/BankUpload'
+import { unitByHistory } from '@/lib/bankFile'
 import { StatCard } from '@/components/common/StatCard'
 import { SearchBar } from '@/components/common/SearchBar'
 import { formatCurrency, calcUnitFee, sortByUnitNumber } from '@/lib/utils'
@@ -474,10 +476,24 @@ export default function BankTransactions() {
     return bits.join(' • ')
   }
 
-  const handleAutoMatch = async () => {
-    const unmatched = transactions.filter(tx => tx.match_status === 'unmatched' && Number(tx.credit) > 0)
+  // `rows` defaults to the month on screen; an uploaded file passes its own
+  // rows, which may span months, so each one keeps the month it belongs to.
+  const autoMatch = async (rows, intro = '') => {
+    const unmatched = rows.filter(tx => tx.match_status === 'unmatched' && Number(tx.credit) > 0)
     let matched = 0, suggested = 0, byRule = 0
     const creditsByUnit = {} // unitId -> { month -> total } for payment sync
+
+    const take = async (tx, unitId, reason) => {
+      const month = tx.month || monthKey
+      await updateTx(tx.id, { unit_id: unitId, match_status: 'matched', month, ...(reason ? { match_reason: reason } : {}) }, { silent: true })
+      if (!creditsByUnit[unitId]) {
+        creditsByUnit[unitId] = {}
+        allTx.filter(t => t.building_id === selectedBuilding?.id && t.match_status === 'matched' && t.unit_id === unitId)
+          .forEach(t => { const mm = t.month || monthKey; creditsByUnit[unitId][mm] = (creditsByUnit[unitId][mm] || 0) + (Number(t.credit) || 0) })
+      }
+      creditsByUnit[unitId][month] = (creditsByUnit[unitId][month] || 0) + (Number(tx.credit) || 0)
+      matched++
+    }
 
     for (const tx of unmatched) {
       // A learned rule beats name scoring: it came from a human match of this
@@ -485,15 +501,14 @@ export default function BankTransactions() {
       // nameless standing order at all.
       const ruleUnit = unitForTransaction(patterns, tx)
       if (ruleUnit) {
-        await updateTx(tx.id, { unit_id: ruleUnit, match_status: 'matched', month: monthKey }, { silent: true })
-        const m = tx.month || monthKey
-        if (!creditsByUnit[ruleUnit]) {
-          creditsByUnit[ruleUnit] = {}
-          allTx.filter(t => t.building_id === selectedBuilding?.id && t.match_status === 'matched' && t.unit_id === ruleUnit)
-            .forEach(t => { const mm = t.month || monthKey; creditsByUnit[ruleUnit][mm] = (creditsByUnit[ruleUnit][mm] || 0) + (Number(t.credit) || 0) })
-        }
-        creditsByUnit[ruleUnit][m] = (creditsByUnit[ruleUnit][m] || 0) + (Number(tx.credit) || 0)
-        matched++
+        await take(tx, ruleUnit)
+        byRule++
+        continue
+      }
+      // The same payer, word for word, always for the same apartment.
+      const historyUnit = unitByHistory(allTx, tx)
+      if (historyUnit) {
+        await take(tx, historyUnit, 'תיאור וסכום זהים לתשלומים קודמים של הדירה')
         byRule++
         continue
       }
@@ -518,21 +533,10 @@ export default function BankTransactions() {
       const medium = best.nameHits >= 1 || best.numMatch ||
         ((best.amountMatch || best.multipleMatch) && best.score > 0)
       if (high) {
-        await updateTx(tx.id, {
-          unit_id: best.unit.id, match_status: 'matched', month: monthKey,
-          match_reason: explainMatch(best, runnerUp),
-        }, { silent: true })
-        const m = tx.month || monthKey
-        if (!creditsByUnit[best.unit.id]) {
-          creditsByUnit[best.unit.id] = {}
-          allTx.filter(t => t.building_id === selectedBuilding?.id && t.match_status === 'matched' && t.unit_id === best.unit.id)
-            .forEach(t => { const mm = t.month || monthKey; creditsByUnit[best.unit.id][mm] = (creditsByUnit[best.unit.id][mm] || 0) + (Number(t.credit) || 0) })
-        }
-        creditsByUnit[best.unit.id][m] = (creditsByUnit[best.unit.id][m] || 0) + (Number(tx.credit) || 0)
-        matched++
+        await take(tx, best.unit.id, explainMatch(best, runnerUp))
       } else if (medium) {
         await updateTx(tx.id, {
-          unit_id: best.unit.id, match_status: 'suggested', month: monthKey,
+          unit_id: best.unit.id, match_status: 'suggested', month: tx.month || monthKey,
           match_reason: explainMatch(best, runnerUp),
         }, { silent: true })
         suggested++
@@ -546,9 +550,20 @@ export default function BankTransactions() {
     if (matched) await resyncCases()
 
     const msg = matched || suggested
-      ? `שויכו ${matched} אוטומטית${byRule ? ` (${byRule} לפי כללים נלמדים)` : ''}${suggested ? `, ${suggested} הצעות לאישור` : ''}`
-      : 'לא נמצאו התאמות'
-    toast(msg, matched || suggested ? 'success' : 'warning')
+      ? `${intro}שויכו ${matched} אוטומטית${byRule ? ` (${byRule} לפי כללים נלמדים)` : ''}${suggested ? `, ${suggested} הצעות לאישור` : ''}`
+      : intro ? `${intro}אין זיכויים לשיוך` : 'לא נמצאו התאמות'
+    toast(msg, intro || matched || suggested ? 'success' : 'warning')
+  }
+  const handleAutoMatch = () => autoMatch(transactions)
+
+  // After an upload: show the newest month of the file, and match its credits.
+  const handleImported = async (rows) => {
+    const last = rows.map(r => r.month).filter(Boolean).sort().pop()
+    if (last) {
+      setSelectedYear(last.slice(0, 4))
+      setSelectedMonth(last.slice(5))
+    }
+    await autoMatch(rows, `נקלטו ${rows.length} תנועות. `)
   }
 
   // Assign a category to a transaction + auto-apply to all matching descriptions
@@ -685,6 +700,7 @@ export default function BankTransactions() {
         <div className="flex items-center gap-2 flex-wrap">
           <Select value={selectedMonth} onChange={(e) => setSelectedMonth(e.target.value)} options={HEBREW_MONTHS} className="w-28" aria-label="חודש" />
           <Select value={selectedYear} onChange={(e) => setSelectedYear(e.target.value)} options={yearOptions} className="w-24" aria-label="שנה" />
+          <BankUpload building={selectedBuilding} onImported={handleImported} />
           <Button variant="outline" onClick={() => setPaymentSummaryOpen(true)}>
             <Users className="h-4 w-4" />
             סיכום תשלומים

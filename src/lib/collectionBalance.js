@@ -45,6 +45,37 @@ export function feedPeriod(first, last, today = new Date()) {
 }
 
 /**
+ * The month of the feed that is still running, or null.
+ *
+ * An uploaded file may stop mid-month. Whoever pays on the 20th is not a
+ * debtor on the 10th, so that month is not charged until a file covers it to
+ * its last day (or the monthly Drive file, which is always a whole month).
+ */
+export function openFeedMonth(feedLast, coveredTo, hasMonthlyFile) {
+  if (!feedLast || !coveredTo || hasMonthlyFile) return null
+  const [y, m] = feedLast.split('-').map(Number)
+  const end = `${feedLast}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`
+  return coveredTo < end ? feedLast : null
+}
+
+/**
+ * A unit's payments with the running month set aside: its own fee comes off
+ * first, so December's payment does not quietly settle November's debt. What
+ * was paid beyond that fee still counts.
+ */
+export function withoutOpenMonth(payments, month, fee) {
+  if (!month) return payments || []
+  let own = Number(fee) || 0
+  return (payments || []).map((p) => {
+    if (p.month !== month || NOT_MONEY.includes(p.status)) return p
+    const amount = Number(p.amount) || 0
+    const used = Math.min(own, amount)
+    own -= used
+    return { ...p, amount: amount - used }
+  })
+}
+
+/**
  * @param fee      monthly fee of the unit
  * @param payments the unit's payment records
  * @param months   charged months ('YYYY-MM'), oldest first
@@ -125,7 +156,20 @@ export async function syncCollectionCases(building) {
     return data?.[0]?.month || null
   }
   const [feedFirst, feedLast] = await Promise.all([feedMonth(true), feedMonth(false)])
-  const months = feedFirst && feedLast ? feedPeriod(feedFirst, feedLast) : chargedMonths(p.data)
+  let open = null
+  if (feedLast) {
+    const [up, monthly] = await Promise.all([
+      supabase.from('bank_uploads').select('to_date').eq('building_id', building.id)
+        .gte('to_date', `${feedLast}-01`).order('to_date', { ascending: false }).limit(1),
+      supabase.from('bank_transactions').select('id').eq('building_id', building.id)
+        .eq('month', feedLast).like('source', 'drive:%').limit(1),
+    ])
+    if (up.error || monthly.error) throw up.error || monthly.error
+    open = openFeedMonth(feedLast, up.data?.[0]?.to_date, monthly.data?.length > 0)
+  }
+  const months = feedFirst && feedLast
+    ? feedPeriod(feedFirst, feedLast).filter((m) => m !== open)
+    : chargedMonths(p.data)
   const payByUnit = {}
   for (const row of p.data || []) (payByUnit[row.unit_id] ||= []).push(row)
   const primary = {}
@@ -138,7 +182,8 @@ export async function syncCollectionCases(building) {
 
   let opened = 0, closed = 0, updated = 0
   for (const unit of units) {
-    const d = unitDebt(calcUnitFee(unit, building), payByUnit[unit.id], months)
+    const fee = calcUnitFee(unit, building)
+    const d = unitDebt(fee, withoutOpenMonth(payByUnit[unit.id], open, fee), months)
     const existing = openCase[unit.id]
     if (d.debt > 0) {
       const r = primary[unit.id]

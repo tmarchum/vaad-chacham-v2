@@ -242,9 +242,9 @@ export default function BankSettings() {
           value={feedStats.latest ? new Date(feedStats.latest).toLocaleDateString('he-IL') : '—'}
           sub="תאריך התנועה המאוחרת ביותר שנקלטה" />
         <StatCard label="מקור הנתונים" icon={FileSpreadsheet} color="purple"
-          value="ייבוא חודשי"
+          value="קובץ מהבנק"
           valueClassName="!text-[20px] sm:!text-[22px]"
-          sub="קובץ תנועות מהבנק (XLS) דרך תיקיית Drive" />
+          sub="העלאה באפליקציה, או קובץ חודשי בתיקיית Drive" />
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
@@ -379,13 +379,14 @@ export default function BankSettings() {
 
         {/* Feed source side panel */}
         <aside className="xl:col-span-4 xl:sticky xl:top-20 space-y-6">
-          <SectionCard icon={FileSpreadsheet} title="איך נקלטות התנועות" subtitle="ייבוא חודשי מקובץ הבנק" bodyClassName="p-4 space-y-3 text-[12px] text-[var(--text-secondary)]">
+          <SectionCard icon={FileSpreadsheet} title="איך נקלטות התנועות" subtitle="מקובץ התנועות של הבנק" bodyClassName="p-4 space-y-3 text-[12px] text-[var(--text-secondary)]">
             <ol className="space-y-2.5">
               {[
-                'מורידים מאתר הבנק את קובץ התנועות החודשי (XLS).',
-                'שומרים את הקובץ בתיקיית ה-Drive של הבניין.',
-                'התנועות נקלטות למערכת ומשויכות לחודש המתאים.',
-                'במסך תנועות בנק משייכים זיכויים לדירות ומסווגים חיובים.',
+                'מורידים מאתר הבנק את קובץ התנועות (XLS), לכל תקופה.',
+                'במסך תנועות בנק לוחצים על "העלאת קובץ בנק" ובוחרים אותו.',
+                'רואים מה חדש ומאשרים. תנועות שכבר נקלטו לא נכנסות פעמיים.',
+                'הזיכויים משויכים לדירות. מה שלא זוהה נשאר לשיוך ידני.',
+                'קובץ חודשי שמגיע לתיקיית ה-Drive ממשיך להיקלט לבד.',
               ].map((step, i) => (
                 <li key={i} className="flex items-start gap-2.5">
                   <span className="h-5 w-5 rounded-full bg-[var(--surface-container)] text-[var(--primary-dark)] text-[11px] font-bold flex items-center justify-center shrink-0 num-tabular">{i + 1}</span>
@@ -395,7 +396,7 @@ export default function BankSettings() {
             </ol>
             <div className="flex items-start gap-2 p-2.5 rounded-[var(--radius)] bg-[var(--warning-light)] text-[var(--warning)]">
               <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-              <span>משיכה ישירה מאתר הבנק אינה פעילה כרגע — מקור הנתונים הוא הקובץ החודשי. הגדרות המשיכה הישירה נשמרו לצורך תיעוד בלבד.</span>
+              <span>משיכה ישירה מאתר הבנק אינה פעילה כרגע — מקור הנתונים הוא קובץ התנועות של הבנק. הגדרות המשיכה הישירה נשמרו לצורך תיעוד בלבד.</span>
             </div>
             <Link to="/bank-transactions" className="flex items-center justify-between p-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--bg)] hover:bg-[var(--surface-secondary)]">
               <span className="font-semibold text-[var(--text-primary)]">לשיוך ולסיווג התנועות</span>

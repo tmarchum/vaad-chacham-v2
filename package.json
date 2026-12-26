@@ -17,6 +17,7 @@
     "@capacitor/cli": "^8.4.0",
     "@capacitor/core": "^8.4.0",
     "@capacitor/push-notifications": "^8.1.1",
+    "@e965/xlsx": "^0.20.3",
     "@hebcal/core": "^6.2.0",
     "@sentry/react": "^10.58.0",
     "@supabase/supabase-js": "^2.100.1",

@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 
 vi.mock('@/lib/supabase', () => ({ supabase: {} }))
 
-import { unitDebt, chargedMonths, monthRange, feedPeriod } from './collectionBalance'
+import { unitDebt, chargedMonths, monthRange, feedPeriod, openFeedMonth, withoutOpenMonth } from './collectionBalance'
 
 const M = monthRange('2026-01', '2026-11')
 const pay = (month, amount, status = 'paid') => ({ month, amount, status })
@@ -61,5 +61,24 @@ describe('unitDebt', () => {
 
   it('charge placeholders are not money', () => {
     expect(unitDebt(515, [pay('2026-01', 515, 'unpaid')], ['2026-01']).debt).toBe(515)
+  })
+})
+
+describe('a month that is still running', () => {
+  it('is open until a file covers its last day', () => {
+    expect(openFeedMonth('2026-12', '2026-12-10', false)).toBe('2026-12')
+    expect(openFeedMonth('2026-12', '2026-12-31', false)).toBe(null)
+    expect(openFeedMonth('2027-02', '2027-02-28', false)).toBe(null)
+    expect(openFeedMonth('2026-11', undefined, true)).toBe(null)
+    expect(openFeedMonth('2026-12', '2026-12-10', true)).toBe(null)
+  })
+
+  it('does not put anyone in debt, and does not hide an older debt', () => {
+    const upToNov = M.map(m => pay(m, 515))
+    expect(unitDebt(515, withoutOpenMonth(upToNov, '2026-12', 515), M).debt).toBe(0)
+    const missingNov = [...upToNov.slice(0, 10), pay('2026-12', 515)]
+    expect(unitDebt(515, withoutOpenMonth(missingNov, '2026-12', 515), M).debt).toBe(515)
+    const paidBoth = [...upToNov.slice(0, 10), pay('2026-12', 1030)]
+    expect(unitDebt(515, withoutOpenMonth(paidBoth, '2026-12', 515), M).debt).toBe(0)
   })
 })
