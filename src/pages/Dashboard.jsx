@@ -103,7 +103,12 @@ function Dashboard() {
   const expected = units.reduce((s, u) => s + calcUnitFee(u, selectedBuilding), 0)
   const paidRows = monthPayments.filter((p) => p.status === 'paid' || p.status === 'partial')
   const collected = paidRows.reduce((s, p) => s + (Number(p.amount) || 0), 0)
-  const collectionPct = expected > 0 ? Math.round((collected / expected) * 100) : 0
+  // The collection rate counts each unit only up to its own fee, so a unit that
+  // pays several months at once does not push the month past 100%.
+  const paidByUnit = {}
+  paidRows.forEach((p) => { paidByUnit[p.unitId] = (paidByUnit[p.unitId] || 0) + (Number(p.amount) || 0) })
+  const countedCollected = units.reduce((s, u) => s + Math.min(paidByUnit[u.id] || 0, calcUnitFee(u, selectedBuilding)), 0)
+  const collectionPct = expected > 0 ? Math.round((countedCollected / expected) * 100) : 0
   const noChargesYet = monthPayments.length === 0 && units.length > 0
   // Debtors come from the collection cases — the single, cumulative source of
   // truth (fee × charged months − everything the unit paid, the open month

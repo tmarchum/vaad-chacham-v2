@@ -222,17 +222,24 @@ function Payments() {
       const expected = fee * totalMonths
       const unitPayments = yearPayments.filter((p) => p.unit_id === unit.id || p.unitId === unit.id)
       const collected = unitPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0)
-      const gap = expected - collected
+      // Toward this period's dues we count at most what was owed; anything beyond
+      // is overpayment (a lump/advance or old-debt catch-up), not period income.
+      const counted = Math.min(collected, expected)
+      const overpaid = Math.max(0, collected - expected)
+      const gap = Math.max(0, expected - collected)
       const paidMonths = unitPayments.filter((p) => p.status === 'paid').length
       const partialMonths = unitPayments.filter((p) => p.status === 'partial').length
-      return { unit, fee, expected, collected, gap, totalMonths, paidMonths, partialMonths }
+      return { unit, fee, expected, collected, counted, overpaid, gap, totalMonths, paidMonths, partialMonths }
     })
   }, [allUnits, allPayments, selectedYear, buildingFilter, buildingMap, unitMap])
 
   const yearlyTotals = useMemo(() => {
     const expected = yearlySummary.reduce((s, r) => s + r.expected, 0)
     const collected = yearlySummary.reduce((s, r) => s + r.collected, 0)
-    return { expected, collected, gap: expected - collected }
+    const counted = yearlySummary.reduce((s, r) => s + r.counted, 0)
+    const overpaid = yearlySummary.reduce((s, r) => s + r.overpaid, 0)
+    const gap = yearlySummary.reduce((s, r) => s + r.gap, 0)
+    return { expected, collected, counted, overpaid, gap }
   }, [yearlySummary])
 
   const getUnitDisplay = (unitId) => {
@@ -410,7 +417,24 @@ function Payments() {
     setSelectedYear(String(d.getFullYear()))
   }
   const expectedMonth = allUnits.reduce((s2, u) => s2 + calcUnitFee(u, buildingMap[u.buildingId || u.building_id]), 0)
-  const collectedPct = expectedMonth > 0 ? Math.round((summary.collected / expectedMonth) * 1000) / 10 : 0
+  // What each unit paid this month, capped at its own fee: a unit that pays two
+  // months in one transfer does not push the month over 100%. The excess is
+  // shown separately as overpayment/advance.
+  const monthPaidByUnit = {}
+  allPayments.forEach((p) => {
+    if (p.month !== monthKey) return
+    if (p.status !== 'paid' && p.status !== 'partial') return
+    if (buildingUnitIds && !buildingUnitIds.has(p.unitId)) return
+    monthPaidByUnit[p.unitId] = (monthPaidByUnit[p.unitId] || 0) + (Number(p.amount) || 0)
+  })
+  let monthCounted = 0, monthOverpaid = 0
+  Object.entries(monthPaidByUnit).forEach(([uid, paid]) => {
+    const u = unitMap[uid]
+    const fee = calcUnitFee(u, buildingMap[u?.buildingId || u?.building_id])
+    monthCounted += Math.min(paid, fee)
+    monthOverpaid += Math.max(0, paid - fee)
+  })
+  const collectedPct = expectedMonth > 0 ? Math.round((monthCounted / expectedMonth) * 1000) / 10 : 0
   const paidCount = filtered.filter((p) => p.status === 'paid').length
   // Debtors are the open collection cases (cumulative, correct), each carrying
   // the months the debt comes from (unpaid_months).
@@ -428,7 +452,7 @@ function Payments() {
     const u = unitMap[p.unitId]
     return s2 + Math.max(0, calcUnitFee(u, buildingMap[u?.buildingId || u?.building_id]) - (Number(p.amount) || 0))
   }, 0)
-  const yearPct = yearlyTotals.expected > 0 ? Math.round((yearlyTotals.collected / yearlyTotals.expected) * 1000) / 10 : 0
+  const yearPct = yearlyTotals.expected > 0 ? Math.round((yearlyTotals.counted / yearlyTotals.expected) * 1000) / 10 : 0
 
   // unit → month → status, for the 12-cell yearly strip
   const yearGrid = {}
@@ -505,7 +529,7 @@ function Payments() {
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <StatCard label="נגבה החודש" icon={Wallet} color="emerald" value={formatCurrency(summary.collected)}
           note={<span className="px-2 py-0.5 rounded-full bg-[var(--success-light)] text-[var(--success)]">{collectedPct}%</span>}
-          sub={`מתוך ${formatCurrency(expectedMonth)} • ${paidCount} מתוך ${summary.totalUnits} דירות שילמו`}
+          sub={`מתוך ${formatCurrency(expectedMonth)} • ${paidCount} מתוך ${summary.totalUnits} דירות שילמו${monthOverpaid > 0 ? ` • תשלום יתר/מראש: ${formatCurrency(monthOverpaid)}` : ''}`}
           progress={collectedPct} />
         <StatCard label="חייבים וטרם שילמו" icon={AlertTriangle} color={debtSum > 0 ? 'red' : 'emerald'} value={formatCurrency(debtSum)}
           note={debtorRows.length ? <span className="px-2 py-0.5 rounded-full bg-[var(--danger-light)] text-[var(--danger)]">{debtorRows.length} דירות</span> : null}
@@ -514,9 +538,9 @@ function Payments() {
         <StatCard label="תשלומים חלקיים" icon={PieChart} color="amber" value={formatCurrency(partialRemaining)}
           note={partialRows.length ? <span className="px-2 py-0.5 rounded-full bg-[var(--warning-light)] text-[var(--warning)]">{partialRows.length} בהסדר</span> : null}
           sub="יתרה פתוחה בתשלומים חלקיים" />
-        <StatCard label={`גבייה שנתית מצטברת (${selectedYear})`} icon={TrendingUp} color="blue" value={formatCurrency(yearlyTotals.collected)}
+        <StatCard label={`גבייה שנתית מצטברת (${selectedYear})`} icon={TrendingUp} color="blue" value={formatCurrency(yearlyTotals.counted)}
           note={<span className="px-2 py-0.5 rounded-full bg-[var(--surface-variant)] text-[var(--primary-dark)]">{yearPct}%</span>}
-          sub={`מתוך ${formatCurrency(yearlyTotals.expected)} צפויים`} />
+          sub={`מתוך ${formatCurrency(yearlyTotals.expected)} צפויים${yearlyTotals.overpaid > 0 ? ` • תשלום יתר/מראש: ${formatCurrency(yearlyTotals.overpaid)}` : ''}`} />
       </div>
 
       {/* Tabs + filters */}
