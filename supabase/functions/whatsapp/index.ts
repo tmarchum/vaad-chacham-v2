@@ -35,6 +35,7 @@ import {
   awardQuote, closeQuotes, committeeChoice, handleBestQuoteButton, handleCommitteeAnswer, handleOfferButton, handleOfferText, takeIssue,
   pickBest, sendJobOffers, sweepQuotes, routeNewIssue, vaad1Decide, handleVaad1Button, handleReminderButton, handleVisitButton, jobScheduled, taskAction, handleTaskButton, recordContractorReply, type JobCtx,
 } from './jobs.ts'
+import { cleanParam, templateComponents, templateProblems } from '../_shared/waTemplates.js'
 import { bookingDecided, handleBookingButton, sweepBookings, tellBooking } from './bookings.ts'
 
 const PROVIDER = 'whatsapp_cloud'
@@ -65,10 +66,6 @@ function toE164(phone: string): string | null {
   return d
 }
 
-// Template parameters may not contain newlines/tabs or 4+ consecutive spaces.
-const cleanParam = (v: unknown) =>
-  String(v ?? '').replace(/[\r\n\t]+/g, ' ').replace(/ {4,}/g, '   ').trim().slice(0, 1000) || '-'
-
 const render = (body: string, vars: string[]) =>
   body.replace(/\{\{(\d+)\}\}/g, (_, n) => vars[Number(n) - 1] ?? `{{${n}}}`)
 
@@ -77,54 +74,11 @@ type Tpl = {
   variables: unknown; example: unknown
 }
 
-/**
- * Meta's template review rejects some bodies outright, before a human reads
- * them, and the Graph error says nothing useful about why. Catch those here so
- * a sync never spends a submission on a template that cannot pass.
- *
- * Reasons are Hebrew because they are shown to the admin as-is.
- */
-function templateProblems(t: Tpl): string[] {
-  const out: string[] = []
-  const body = String(t.body || '')
-  const vars = Array.isArray(t.variables) ? t.variables : []
-  const ex = Array.isArray(t.example) ? t.example : []
-
-  // meta_name is what Meta registers, not key — the WABA is shared with אות.
-  if (!/^[a-z0-9_]{1,512}$/.test(t.meta_name || '')) out.push('שם התבנית חייב להיות אותיות קטנות באנגלית, ספרות וקו תחתון')
-  if (!['AUTHENTICATION', 'MARKETING', 'UTILITY'].includes(t.category)) out.push(`קטגוריה לא חוקית: ${t.category}`)
-  if (!body.trim()) out.push('גוף ההודעה ריק')
-  if (body.length > 1024) out.push(`גוף ההודעה ${body.length} תווים, המקסימום 1024`)
-
-  const nums = [...body.matchAll(/\{\{\s*(\d+)\s*\}\}/g)].map((m) => Number(m[1]))
-  const uniq = [...new Set(nums)].sort((a, b) => a - b)
-  if (uniq.length && uniq.some((n, i) => n !== i + 1)) out.push(`רצף המשתנים חייב להתחיל ב-1 וללא דילוגים (כרגע: ${uniq.join(',')})`)
-  if (/\}\}\s*\{\{/.test(body)) out.push('שני משתנים צמודים — חייב להיות טקסט ביניהם')
-  if (/^\s*\{\{/.test(body)) out.push('ההודעה לא יכולה להתחיל במשתנה')
-  if (/\}\}\s*$/.test(body)) out.push('ההודעה לא יכולה להסתיים במשתנה')
-
-  if (vars.length !== uniq.length) out.push(`${uniq.length} משתנים בגוף ההודעה אך ${vars.length} שמות משתנים`)
-  if (ex.length !== uniq.length) out.push(`${uniq.length} משתנים בגוף ההודעה אך ${ex.length} דוגמאות`)
-  ex.forEach((v, i) => {
-    const s = String(v ?? '')
-    if (!s.trim()) out.push(`דוגמה ריקה למשתנה {{${i + 1}}}`)
-    else if (/[\n\r\t]/.test(s)) out.push(`דוגמה למשתנה {{${i + 1}}} מכילה שורה חדשה או טאב`)
-  })
-  return out
-}
-
 async function loadConfig(svc: SupabaseClient) {
   const { data: integ } = await svc.from('messaging_integrations').select('*').eq('provider', PROVIDER).maybeSingle()
   const { data: sec } = await svc.from('messaging_secrets')
     .select('api_token, webhook_token, app_secret').eq('provider', PROVIDER).maybeSingle()
   return { integ: (integ || null) as Integ | null, sec: sec || null }
-}
-
-/** Quick-reply buttons that belong to a template, in the order jobs.ts fills them. */
-const TEMPLATE_BUTTONS: Record<string, string[]> = {
-  committee_issue_decision: ['ועד1 תטפל', 'הוועד יטפל'],
-  committee_issue_reminder: ['טופל', 'עדיין בטיפול'],
-  committee_booking_request: ['אישור', 'דחייה'],
 }
 
 function graphBase(integ: Integ | null) {
@@ -746,17 +700,12 @@ Deno.serve(async (req: Request) => {
             }).eq('key', t.key)
             continue
           }
-          const ex = (t.example || []) as string[]
-          const component: Record<string, unknown> = { type: 'BODY', text: t.body }
-          if (ex.length) component.example = { body_text: [ex.map(cleanParam)] }
-
           // A template name exists only once per WABA, so one Meta already
           // knows has to be EDITED, not created again. Creating it a second
           // time comes back "template name already exists", which is how a
           // REJECTED template used to become unrecoverable from the app: the
           // only route left was WhatsApp Manager by hand.
-          const buttons = TEMPLATE_BUTTONS[t.key]
-          const components = buttons ? [component, { type: 'BUTTONS', buttons: buttons.map((text) => ({ type: 'QUICK_REPLY', text })) }] : [component]
+          const components = templateComponents(t)
           const r = t.meta_id
             ? await graph(integ, token, String(t.meta_id), {
               method: 'POST',

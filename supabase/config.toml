@@ -32,3 +32,6 @@ verify_jwt = false # GitHub Actions cron authenticates with CRON_SECRET, fail cl
 
 [functions.mgmt-forward]
 verify_jwt = true
+
+[functions.template-submit]
+verify_jwt = false # called by the database (submit_whatsapp_template) with its own secret, fail closed
