@@ -132,7 +132,7 @@ export default function BankTransactions() {
     const totalCredit = activeTx.reduce((s, tx) => s + (Number(tx.credit) || 0), 0)
     const totalDebit = activeTx.reduce((s, tx) => s + (Number(tx.debit) || 0), 0)
     const matched = transactions.filter(tx => tx.match_status === 'matched').length
-    const unmatched = transactions.filter(tx => tx.match_status === 'unmatched').length
+    const unmatched = transactions.filter(tx => tx.match_status === 'unmatched' && Number(tx.credit) > 0).length
     const suggested = transactions.filter(tx => tx.match_status === 'suggested').length
     return { totalCredit, totalDebit, matched, unmatched, suggested, total: transactions.length }
   }, [transactions])
@@ -657,7 +657,7 @@ export default function BankTransactions() {
   const iconBtn = 'p-1.5 rounded-[var(--radius)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--surface-secondary)] transition-colors'
   const renderActions = (tx) => (
     <div className="flex gap-0.5 justify-end">
-      {tx.match_status === 'unmatched' && (
+      {tx.match_status === 'unmatched' && Number(tx.credit) > 0 && (
         <>
           <button className={iconBtn} onClick={() => setMatchDialog(tx)} title="שייך לדירה"><Link2 className="h-3.5 w-3.5" /></button>
           <button className={iconBtn} onClick={() => handleIgnore(tx)} title="התעלם"><XIcon className="h-3.5 w-3.5" /></button>
@@ -683,7 +683,11 @@ export default function BankTransactions() {
   const rowModel = (tx) => {
     const isCredit = Number(tx.credit) > 0
     const amount = isCredit ? tx.credit : tx.debit
-    const status = MATCH_STATUS[tx.match_status] || MATCH_STATUS.unmatched
+    // Outgoing money is a building expense — there is no apartment to match it
+    // to, so show "הוצאה" instead of a matching status like "לא משויך".
+    const status = (!isCredit && (tx.match_status === 'unmatched' || !tx.match_status))
+      ? { label: 'הוצאה', variant: 'neutral' }
+      : (MATCH_STATUS[tx.match_status] || MATCH_STATUS.unmatched)
     const matchedUnit = tx.unit_id ? units.find(u => u.id === tx.unit_id) : null
     const matchedResident = matchedUnit ? residentMap[matchedUnit.id] : null
     return { isCredit, amount, status, matchedUnit, matchedResident }
