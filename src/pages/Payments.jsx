@@ -72,6 +72,7 @@ function Payments() {
   const scope = { building_id: selectedBuilding?.id }
   const { data: allPayments, create, update, remove, bulkCreate, isSaving, isLoading } = useRealtimeCollection('payments', scope)
   const { data: allUnits } = useCollection('units', scope)
+  const { data: collectionCases } = useCollection('collectionCases', scope)
   // Active residents of this building only (useUnitDirectory) — the old
   // global unit_residents load also showed residents who had moved out.
   const dir = useUnitDirectory(selectedBuilding?.id)
@@ -117,12 +118,16 @@ function Payments() {
   )
 
   const monthKey = `${selectedYear}-${selectedMonth}`
-  // A month still in progress (this calendar month or later) is not yet due:
-  // residents pay through the month, so no one is a debtor for it, and a unit
-  // that pays several months in one transfer is not late on the months it has
-  // already covered. Cumulative arrears live on the collection-cases screen.
-  const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
-  const monthInProgress = monthKey >= currentMonthKey
+
+  // Debtors come from the collection cases — the one cumulative source of truth
+  // (fee × charged months − everything paid, the open month set aside). A unit
+  // that pays a quarter in one transfer, or has not yet paid the in-progress
+  // month, is not counted; counting month by month used to show them as debtors.
+  const openCases = useMemo(
+    () => (collectionCases || []).filter((c) => c.status === 'open'),
+    [collectionCases]
+  )
+  const fmtMonth = (m) => { const p = (m || '').split('-'); return p[1] ? `${MONTH_NAMES[Number(p[1]) - 1]} ${p[0]}` : (m || '') }
 
   // Filtered units by building
   const buildingUnitIds = useMemo(() => {
@@ -145,9 +150,8 @@ function Payments() {
       ? allUnits.filter((u) => buildingUnitIds.has(u.id))
       : allUnits
 
-    // Create virtual "unpaid" entries for units without payments — but not for
-    // a month still in progress, which is not yet due.
-    const unpaidEntries = monthInProgress ? [] : targetUnits
+    // Create virtual "unpaid" entries for units without payments
+    const unpaidEntries = targetUnits
       .filter((u) => !paidUnitIds.has(u.id))
       .map((u) => ({
         id: `unpaid-${u.id}`,
@@ -176,7 +180,7 @@ function Payments() {
     })
 
     return result
-  }, [allPayments, allUnits, monthKey, monthInProgress, buildingUnitIds, statusFilter, unitMap])
+  }, [allPayments, allUnits, monthKey, buildingUnitIds, statusFilter, unitMap])
 
   // Summary
   const summary = useMemo(() => {
@@ -408,13 +412,17 @@ function Payments() {
   const expectedMonth = allUnits.reduce((s2, u) => s2 + calcUnitFee(u, buildingMap[u.buildingId || u.building_id]), 0)
   const collectedPct = expectedMonth > 0 ? Math.round((summary.collected / expectedMonth) * 1000) / 10 : 0
   const paidCount = filtered.filter((p) => p.status === 'paid').length
-  const debtorRows = monthInProgress ? [] : allPayments.filter((p) => p.month === monthKey && p.status !== 'paid')
-    .concat(filtered.filter((p) => p._virtual))
-  const debtSum = debtorRows.reduce((s2, p) => {
-    const u = unitMap[p.unitId]
-    const fee = calcUnitFee(u, buildingMap[u?.buildingId || u?.building_id])
-    return s2 + (p.status === 'partial' ? Math.max(0, fee - (Number(p.amount) || 0)) : (Number(p.amount) || fee))
-  }, 0)
+  // Debtors are the open collection cases (cumulative, correct), each carrying
+  // the months the debt comes from (unpaid_months).
+  const debtorRows = openCases
+    .map((c) => ({
+      id: `case-${c.id}`, unitId: c.unit_id, status: 'overdue',
+      amount: Number(c.total_debt) || 0, months: c.months_overdue || 0,
+      periods: Array.isArray(c.unpaid_months) ? c.unpaid_months : [],
+      _virtual: true, _case: true, paidAt: null, method: null,
+    }))
+    .sort((a, b) => (parseInt(unitMap[a.unitId]?.number) || 0) - (parseInt(unitMap[b.unitId]?.number) || 0))
+  const debtSum = debtorRows.reduce((s2, p) => s2 + p.amount, 0)
   const partialRows = allPayments.filter((p) => p.month === monthKey && p.status === 'partial')
   const partialRemaining = partialRows.reduce((s2, p) => {
     const u = unitMap[p.unitId]
@@ -445,8 +453,8 @@ function Payments() {
   }]
   const [tableQuery, setTableQuery] = [search, setSearch]
   const rows = (statusFilter === '__debtors'
-    ? filtered.filter((p) => p.status !== 'paid')
-    : statusFilter === 'all' ? filtered : filtered
+    ? debtorRows
+    : filtered
   ).filter((p) => {
     if (typeFilter !== 'all' && (dir.byId[p.unitId]?.type || 'owned') !== typeFilter) return false
     if (!tableQuery) return true
@@ -499,9 +507,9 @@ function Payments() {
           note={<span className="px-2 py-0.5 rounded-full bg-[var(--success-light)] text-[var(--success)]">{collectedPct}%</span>}
           sub={`מתוך ${formatCurrency(expectedMonth)} • ${paidCount} מתוך ${summary.totalUnits} דירות שילמו`}
           progress={collectedPct} />
-        <StatCard label="חייבים וטרם שילמו" icon={AlertTriangle} color={debtSum > 0 ? 'red' : 'emerald'} value={monthInProgress ? '—' : formatCurrency(debtSum)}
-          note={!monthInProgress && debtorRows.length ? <span className="px-2 py-0.5 rounded-full bg-[var(--danger-light)] text-[var(--danger)]">{debtorRows.length} דירות</span> : null}
-          sub={monthInProgress ? 'החודש עדיין בתהליך — חוב מצטבר במסך תיקי גבייה' : 'חוב חודשי פתוח'}
+        <StatCard label="חייבים וטרם שילמו" icon={AlertTriangle} color={debtSum > 0 ? 'red' : 'emerald'} value={formatCurrency(debtSum)}
+          note={debtorRows.length ? <span className="px-2 py-0.5 rounded-full bg-[var(--danger-light)] text-[var(--danger)]">{debtorRows.length} דירות</span> : null}
+          sub="חוב מצטבר פתוח (לפי החודשים שלא שולמו)"
           footer={<button onClick={() => setTab('debtors')} className="text-[var(--primary)] font-semibold hover:underline">להצגת החייבים ושליחת תזכורות ←</button>} />
         <StatCard label="תשלומים חלקיים" icon={PieChart} color="amber" value={formatCurrency(partialRemaining)}
           note={partialRows.length ? <span className="px-2 py-0.5 rounded-full bg-[var(--warning-light)] text-[var(--warning)]">{partialRows.length} בהסדר</span> : null}
@@ -585,7 +593,7 @@ function Payments() {
           </div>
         </div>
       ) : rows.length === 0 ? (
-        <EmptyState icon={CreditCard} title={tab === 'debtors' ? 'אין חייבים החודש 🎉' : 'אין תשלומים'} description={tab === 'debtors' ? 'כל הדירות שילמו' : 'לא נמצאו תשלומים לחודש הנבחר'} />
+        <EmptyState icon={CreditCard} title={tab === 'debtors' ? 'אין חייבים 🎉' : 'אין תשלומים'} description={tab === 'debtors' ? 'כל הדירות במאזן' : 'לא נמצאו תשלומים לחודש הנבחר'} />
       ) : (
         <div className="rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] shadow-[var(--shadow)] overflow-hidden">
           <div className="overflow-x-auto">
@@ -602,7 +610,10 @@ function Payments() {
                   const u = dir.byId[p.unitId]
                   const fee = calcUnitFee(unit, buildingMap[unit?.buildingId || unit?.building_id])
                   const late = p.status === 'overdue' || p.status === 'unpaid'
-                  const msg = `שלום${u?.name ? ' ' + u.name : ''}, תזכורת מוועד הבית: דמי הוועד לחודש ${MONTH_NAMES[monthIdx]} (${formatCurrency(fee)}) טרם התקבלו. תודה 🙏`
+                  const periodText = p._case && p.periods?.length ? p.periods.map((x) => fmtMonth(x.month)).join(', ') : ''
+                  const msg = p._case
+                    ? `שלום${u?.name ? ' ' + u.name : ''}, תזכורת מוועד הבית: נותרה יתרת חוב של ${formatCurrency(p.amount)}${periodText ? ` עבור ${periodText}` : ''}. נשמח להסדרה. תודה 🙏`
+                    : `שלום${u?.name ? ' ' + u.name : ''}, תזכורת מוועד הבית: דמי הוועד לחודש ${MONTH_NAMES[monthIdx]} (${formatCurrency(fee)}) טרם התקבלו. תודה 🙏`
                   return (
                     <tr key={p.id} className={late ? '!bg-[var(--danger-light)]/25' : ''} onClick={() => !p._virtual && setDetailPayment(p)} style={{ cursor: p._virtual ? 'default' : 'pointer' }}>
                       <td className="whitespace-nowrap">
@@ -616,12 +627,15 @@ function Payments() {
                         <span className="mr-2 px-1.5 py-0.5 rounded bg-[var(--surface-container)] text-[var(--text-secondary)] text-[11px]">{u?.type === 'rented' ? 'שוכר' : 'בעלים'}</span>
                       </td>
                       <td className="whitespace-nowrap !text-left">
-                        <span className={`text-[15px] font-bold num-tabular ${late ? 'text-[var(--danger)]' : ''}`}>{formatCurrency(p._virtual ? fee : (Number(p.amount) || 0))}</span>
+                        <span className={`text-[15px] font-bold num-tabular ${late ? 'text-[var(--danger)]' : ''}`}>{formatCurrency(p._case ? p.amount : (p._virtual ? fee : (Number(p.amount) || 0)))}</span>
                         {p.status === 'partial' && <span className="block text-[11px] text-[var(--warning)]">יתרה: {formatCurrency(Math.max(0, fee - (Number(p.amount) || 0)))}</span>}
+                        {p._case && <span className="block text-[11px] text-[var(--text-muted)]">{p.months} {p.months === 1 ? 'חודש' : 'חודשים'} חוב</span>}
                       </td>
                       <td className="whitespace-nowrap"><Badge variant={st.variant}>{st.label}</Badge></td>
                       <td className="whitespace-nowrap text-[12px]">
-                        {p.paidAt ? <span className="num-tabular">{formatDate(p.paidAt)}</span> : <span className={late ? 'text-[var(--danger)] font-semibold' : 'text-[var(--text-muted)]'}>טרם שולם</span>}
+                        {p._case
+                          ? <span className="text-[var(--danger)] font-semibold">{periodText || `${p.months} חודשים`}</span>
+                          : p.paidAt ? <span className="num-tabular">{formatDate(p.paidAt)}</span> : <span className={late ? 'text-[var(--danger)] font-semibold' : 'text-[var(--text-muted)]'}>טרם שולם</span>}
                       </td>
                       <td className="whitespace-nowrap text-[12px] text-[var(--text-secondary)]">{p.method || '—'}</td>
                       <td>
@@ -631,7 +645,7 @@ function Payments() {
                       </td>
                       <td className="whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center justify-center gap-1">
-                          {p.status !== 'paid' && (
+                          {p.status !== 'paid' && !p._case && (
                             <button onClick={() => markPaid(p)} title="סמן כשולם" className="h-8 px-2 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--success-light)] text-[var(--success)] text-[11px] font-semibold inline-flex items-center gap-1">
                               <CheckCircle2 className="h-3.5 w-3.5" />שולם
                             </button>
