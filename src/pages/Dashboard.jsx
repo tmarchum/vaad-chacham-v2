@@ -74,6 +74,7 @@ function Dashboard() {
   const { data: buildingAssets } = useCollection('buildingAssets', scope)
   const { data: pendingBookings } = useCollection('bookings', { ...scope, status: 'pending' })
   const { data: latestAnnouncements } = useCollection('announcements', { ...scope, _limit: 1 })
+  const { data: collectionCases } = useCollection('collectionCases', scope)
   const dir = useUnitDirectory(bid)
 
   const [expiringVendors, setExpiringVendors] = useState([])
@@ -104,17 +105,30 @@ function Dashboard() {
   const collected = paidRows.reduce((s, p) => s + (Number(p.amount) || 0), 0)
   const collectionPct = expected > 0 ? Math.round((collected / expected) * 100) : 0
   const noChargesYet = monthPayments.length === 0 && units.length > 0
-  const debtorRows = monthPayments.filter((p) => p.status !== 'paid')
-  const debtTotal = debtorRows.reduce((s, p) => s + (Number(p.amount) || 0), 0)
+  // Debtors come from the collection cases — the single, cumulative source of
+  // truth (fee × charged months − everything the unit paid, the open month
+  // set aside). The per-month payment rows are not used here: a resident who
+  // pays a quarter in one transfer, or has not yet paid the in-progress month,
+  // is not a debtor, and counting month by month used to show them as one.
+  const openCases = useMemo(
+    () => (collectionCases || []).filter((c) => c.status === 'open'),
+    [collectionCases]
+  )
+  const debtorRows = useMemo(
+    () => openCases
+      .map((c) => ({ id: c.id, unitId: c.unit_id, amount: Number(c.total_debt) || 0, months: c.months_overdue || 0, status: 'unpaid', u: dir.byId[c.unit_id] }))
+      .sort((a, b) => (parseInt(a.u?.number) || 0) - (parseInt(b.u?.number) || 0)),
+    [openCases, dir.byId]
+  )
+  const debtTotal = debtorRows.reduce((s, p) => s + p.amount, 0)
   const daysIntoMonth = now.getDate() - 1
 
   const tableRows = useMemo(() => {
-    const src = tableTab === 'debtors' ? debtorRows : monthPayments.filter((p) => p.status === 'paid')
-    return src
+    if (tableTab === 'debtors') return debtorRows
+    return monthPayments.filter((p) => p.status === 'paid')
       .map((p) => ({ ...p, u: dir.byId[p.unitId] }))
       .sort((a, b) => (parseInt(a.u?.number) || 0) - (parseInt(b.u?.number) || 0))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tableTab, monthPayments, dir.byId])
+  }, [tableTab, debtorRows, monthPayments, dir.byId])
 
   // ── Issues ──
   const openIssues = issues.filter((i) => isOpenIssueStatus(i.status))
@@ -198,7 +212,7 @@ function Dashboard() {
     ownsFaults && waitingDecision.length > 0 && { key: 'decide', severity: 'warning', to: '/issues', text: `${waitingDecision.length} תקלות ממתינות להחלטה על טיפול` },
     queuedIssues.length > 0 && { key: 'queued', severity: oldestQueuedDays > 7 ? 'danger' : 'warning', to: '/issues', text: `${queuedIssues.length} תקלות ממתינות לביקור הבא${oldestQueuedDays > 0 ? ` (הוותיקה ${oldestQueuedDays} ימים)` : ''}` },
     staleIssues.length > 0 && { key: 'stale', severity: 'warning', to: '/issues', text: `${staleIssues.length} תקלות פתוחות יותר משבוע` },
-    !noChargesYet && daysIntoMonth >= 10 && collectionPct < 80 && { key: 'collection', severity: 'warning', to: '/payments', text: `גבייה ${collectionPct}% לחודש ${monthName}, חסרים ${formatCurrency(debtTotal)}` },
+    !noChargesYet && daysIntoMonth >= 10 && collectionPct < 80 && { key: 'collection', severity: 'warning', to: '/payments', text: `גבייה ${collectionPct}% לחודש ${monthName}, חסרים ${formatCurrency(Math.max(0, expected - collected))}` },
     noChargesYet && daysIntoMonth >= 5 && { key: 'charges', severity: 'warning', to: '/payments', text: `לא הופקו חיובים לחודש ${monthName}` },
     canSee('bank_settings', ctx) && bankStaleDays != null && bankStaleDays > 45 && { key: 'bank', severity: 'warning', to: '/bank-transactions', text: `דף הבנק לא עודכן ${bankStaleDays} ימים` },
     canSee('compliance', ctx) && overdueTasks.length > 0 && { key: 'tasks', severity: 'danger', to: '/compliance', text: `${overdueTasks.length} בדיקות ותחזוקות שעבר מועדן` },
@@ -304,9 +318,9 @@ function Dashboard() {
           label="חייבים בתשלום"
           icon={AlertTriangle}
           color={debtorCount > 0 ? 'red' : 'emerald'}
-          value={noChargesYet ? '—' : `${debtorCount} דירות`}
-          note={!noChargesYet && debtorCount > 0 ? `(${debtorPct}% מהבניין)` : null}
-          sub={noChargesYet ? 'אין חיובים לחודש זה' : debtorCount > 0 ? <>סך חוב: <strong className="text-[var(--text-primary)]">{formatCurrency(debtTotal)}</strong></> : 'כל הדירות שילמו 🎉'}
+          value={`${debtorCount} דירות`}
+          note={debtorCount > 0 ? `(${debtorPct}% מהבניין)` : null}
+          sub={debtorCount > 0 ? <>סך חוב: <strong className="text-[var(--text-primary)]">{formatCurrency(debtTotal)}</strong></> : 'כל הדירות שילמו 🎉'}
           footer={
             <div className="flex items-center justify-between">
               <Link to="/payments" className="text-[var(--primary)] hover:underline font-semibold flex items-center gap-1">
@@ -373,7 +387,7 @@ function Dashboard() {
           footer={`מציג ${tableRows.length} ${tableTab === 'debtors' ? 'חייבים' : 'משלמים'}`}
           footerLink={{ to: '/payments', label: `לגבייה של כל ${units.length} הדירות` }}
         >
-          {noChargesYet ? (
+          {noChargesYet && tableTab !== 'debtors' ? (
             <div className="py-12 text-center">
               <CreditCard className="h-8 w-8 mx-auto text-[var(--text-muted)] mb-2" strokeWidth={1.5} />
               <p className="text-[13px] text-[var(--text-secondary)]">טרם הופקו חיובים לחודש {monthName}</p>
@@ -381,7 +395,7 @@ function Dashboard() {
             </div>
           ) : tableRows.length === 0 ? (
             <p className="py-12 text-center text-[13px] text-[var(--text-secondary)]">
-              {tableTab === 'debtors' ? 'אין חייבים החודש — כל הכבוד! 🎉' : 'עדיין אין תשלומים החודש'}
+              {tableTab === 'debtors' ? 'אין חייבים — כל הכבוד! 🎉' : 'עדיין אין תשלומים החודש'}
             </p>
           ) : (
             <div className="overflow-x-auto">
@@ -399,7 +413,7 @@ function Dashboard() {
                 <tbody>
                   {tableRows.slice(0, 8).map((r) => {
                     const st = PAY_STATUS[r.status] || PAY_STATUS.pending
-                    const msg = `שלום ${r.u?.household || `דירה ${r.u?.number || ''}`.trim()}, תזכורת ידידותית מוועד הבית: דמי הוועד לחודש ${monthName} (${formatCurrency(r.amount)}) טרם התקבלו. תודה רבה 🙏`
+                    const msg = `שלום ${r.u?.household || `דירה ${r.u?.number || ''}`.trim()}, תזכורת ידידותית מוועד הבית: נותרה יתרת חוב של ${formatCurrency(r.amount)}${r.months ? ` (${r.months} ${r.months === 1 ? 'חודש' : 'חודשים'})` : ''}. נשמח להסדרה. תודה רבה 🙏`
                     return (
                       <tr key={r.id}>
                         <td className="whitespace-nowrap">
@@ -411,11 +425,11 @@ function Dashboard() {
                           <span className="inline-block px-1.5 py-0.5 rounded bg-[var(--surface-container)] text-[var(--text-secondary)] text-[11px]">{r.u?.type === 'rented' ? 'שוכר' : 'בעלים'}</span>
                         </td>
                         <td className="whitespace-nowrap !text-left">
-                          <span className={`text-[16px] font-bold num-tabular ${r.status === 'overdue' ? 'text-[var(--danger)]' : ''}`}>{formatCurrency(r.amount)}</span>
+                          <span className={`text-[16px] font-bold num-tabular ${tableTab === 'debtors' ? 'text-[var(--danger)]' : ''}`}>{formatCurrency(r.amount)}</span>
                         </td>
                         {tableTab === 'debtors' && (
                           <td className="whitespace-nowrap">
-                            <span className={`text-[12px] font-semibold num-tabular ${daysIntoMonth > 14 ? 'text-[var(--danger)]' : 'text-[var(--text-secondary)]'}`}>{daysIntoMonth} ימים</span>
+                            <span className={`text-[12px] font-semibold num-tabular ${(r.months || 0) >= 2 ? 'text-[var(--danger)]' : 'text-[var(--text-secondary)]'}`}>{r.months || 0} {(r.months || 0) === 1 ? 'חודש' : 'חודשים'}</span>
                           </td>
                         )}
                         <td className="whitespace-nowrap"><Badge variant={st.variant}>{st.label}</Badge></td>

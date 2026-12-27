@@ -117,6 +117,12 @@ function Payments() {
   )
 
   const monthKey = `${selectedYear}-${selectedMonth}`
+  // A month still in progress (this calendar month or later) is not yet due:
+  // residents pay through the month, so no one is a debtor for it, and a unit
+  // that pays several months in one transfer is not late on the months it has
+  // already covered. Cumulative arrears live on the collection-cases screen.
+  const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+  const monthInProgress = monthKey >= currentMonthKey
 
   // Filtered units by building
   const buildingUnitIds = useMemo(() => {
@@ -139,8 +145,9 @@ function Payments() {
       ? allUnits.filter((u) => buildingUnitIds.has(u.id))
       : allUnits
 
-    // Create virtual "unpaid" entries for units without payments
-    const unpaidEntries = targetUnits
+    // Create virtual "unpaid" entries for units without payments — but not for
+    // a month still in progress, which is not yet due.
+    const unpaidEntries = monthInProgress ? [] : targetUnits
       .filter((u) => !paidUnitIds.has(u.id))
       .map((u) => ({
         id: `unpaid-${u.id}`,
@@ -169,7 +176,7 @@ function Payments() {
     })
 
     return result
-  }, [allPayments, allUnits, monthKey, buildingUnitIds, statusFilter, unitMap])
+  }, [allPayments, allUnits, monthKey, monthInProgress, buildingUnitIds, statusFilter, unitMap])
 
   // Summary
   const summary = useMemo(() => {
@@ -401,7 +408,7 @@ function Payments() {
   const expectedMonth = allUnits.reduce((s2, u) => s2 + calcUnitFee(u, buildingMap[u.buildingId || u.building_id]), 0)
   const collectedPct = expectedMonth > 0 ? Math.round((summary.collected / expectedMonth) * 1000) / 10 : 0
   const paidCount = filtered.filter((p) => p.status === 'paid').length
-  const debtorRows = allPayments.filter((p) => p.month === monthKey && p.status !== 'paid')
+  const debtorRows = monthInProgress ? [] : allPayments.filter((p) => p.month === monthKey && p.status !== 'paid')
     .concat(filtered.filter((p) => p._virtual))
   const debtSum = debtorRows.reduce((s2, p) => {
     const u = unitMap[p.unitId]
@@ -492,9 +499,9 @@ function Payments() {
           note={<span className="px-2 py-0.5 rounded-full bg-[var(--success-light)] text-[var(--success)]">{collectedPct}%</span>}
           sub={`מתוך ${formatCurrency(expectedMonth)} • ${paidCount} מתוך ${summary.totalUnits} דירות שילמו`}
           progress={collectedPct} />
-        <StatCard label="חייבים וטרם שילמו" icon={AlertTriangle} color={debtSum > 0 ? 'red' : 'emerald'} value={formatCurrency(debtSum)}
-          note={debtorRows.length ? <span className="px-2 py-0.5 rounded-full bg-[var(--danger-light)] text-[var(--danger)]">{debtorRows.length} דירות</span> : null}
-          sub="חוב חודשי פתוח"
+        <StatCard label="חייבים וטרם שילמו" icon={AlertTriangle} color={debtSum > 0 ? 'red' : 'emerald'} value={monthInProgress ? '—' : formatCurrency(debtSum)}
+          note={!monthInProgress && debtorRows.length ? <span className="px-2 py-0.5 rounded-full bg-[var(--danger-light)] text-[var(--danger)]">{debtorRows.length} דירות</span> : null}
+          sub={monthInProgress ? 'החודש עדיין בתהליך — חוב מצטבר במסך תיקי גבייה' : 'חוב חודשי פתוח'}
           footer={<button onClick={() => setTab('debtors')} className="text-[var(--primary)] font-semibold hover:underline">להצגת החייבים ושליחת תזכורות ←</button>} />
         <StatCard label="תשלומים חלקיים" icon={PieChart} color="amber" value={formatCurrency(partialRemaining)}
           note={partialRows.length ? <span className="px-2 py-0.5 rounded-full bg-[var(--warning-light)] text-[var(--warning)]">{partialRows.length} בהסדר</span> : null}
