@@ -5,7 +5,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { formatCurrency, sortByUnitNumber } from '@/lib/utils'
 import { syncCollectionCases, escalationStep } from '@/lib/collectionBalance'
-import { sendOrOpen } from '@/lib/whatsapp'
+import { systemSendWhatsapp } from '@/lib/whatsapp'
 import { printWarningLetter } from '@/lib/warningLetter'
 import { PageHeader } from '@/components/common/PageHeader'
 import { StatCard } from '@/components/common/StatCard'
@@ -407,23 +407,28 @@ export default function CollectionCases() {
     const months = c.months_overdue || 1
     const periodLabel = (Array.isArray(c.unpaid_months) && c.unpaid_months[0]?.month)
       ? monthLabel(c.unpaid_months[0].month) : 'השוטף'
-    const building = selectedBuilding?.name || 'הבניין'
-    // Fallback free text (used only if the system gateway can't carry it).
+    // Sent ONLY through the approved Meta template via the official gateway —
+    // no WhatsApp Web / wa.me fallback. The free text is carried only so a
+    // GreenAPI gateway (if that were the provider) has a body; on the Cloud API
+    // the template is what goes out.
     const msg =
-      `שלום ${who},\n\nאנו פונים אליך בעניין יתרת חוב ועד בית לבניין "${building}".\n\n` +
+      `שלום ${who},\n\nאנו פונים אליך בעניין יתרת חוב ועד בית לבניין "${selectedBuilding?.name || 'הבניין'}".\n\n` +
       `סה"כ חוב: ${amount}\nחודשים באיחור: ${months}\n\n` +
       `נבקשך להסדיר את התשלום בהקדם האפשרי.\n\nתודה, ועד הבניין`
-    // Prefer the approved template through the system WhatsApp gateway (logged
-    // server-side); fall back to a manual wa.me link if the gateway can't send.
-    await sendOrOpen(phone, msg, {
+    const res = await systemSendWhatsapp(phone, msg, {
       audience: 'resident',
       template: { key: 'resident_payment_reminder', variables: [who, periodLabel, String(amountNum)] },
       buildingId: selectedBuilding?.id, unitId: c.unit_id,
     })
+    if (!res.sent) {
+      toastError(res.reason === 'not_whatsappable' ? 'אין מספר וואטסאפ תקין לדייר' : 'שליחת התזכורת דרך התבנית נכשלה')
+      return
+    }
 
     const history = Array.isArray(c.history) ? [...c.history] : []
-    history.push({ date: new Date().toISOString(), note: 'תזכורת תשלום נשלחה (תבנית)' })
+    history.push({ date: new Date().toISOString(), note: 'תזכורת תשלום נשלחה (תבנית Meta)' })
     update(c.id, { history, escalation_level: c.escalation_level === 'none' ? 'reminder' : c.escalation_level })
+    toast('תזכורת נשלחה דרך התבנית')
   }
 
   // ─────────────────────────────────────────────────────────────────────────
