@@ -26,6 +26,7 @@ const STATUS_MAP = {
   pending: { label: 'ממתין', variant: 'warning' },
   overdue: { label: 'באיחור', variant: 'danger' },
   unpaid: { label: 'לא שולם', variant: 'danger' },
+  waived: { label: 'נמחק/פטור', variant: 'default' },
 }
 
 const STATUS_FILTERS = [
@@ -219,9 +220,12 @@ function Payments() {
     return [...targetUnits].sort(sortByUnitNumber).map((unit) => {
       const building = buildingMap[unit.buildingId || unit.building_id]
       const fee = calcUnitFee(unit, building)
-      const expected = fee * totalMonths
       const unitPayments = yearPayments.filter((p) => p.unit_id === unit.id || p.unitId === unit.id)
-      const collected = unitPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0)
+      // Only real money counts as collected; a waiver is forgiven debt, not income.
+      const collected = unitPayments.filter((p) => p.status === 'paid' || p.status === 'partial').reduce((s, p) => s + (Number(p.amount) || 0), 0)
+      const waived = unitPayments.filter((p) => p.status === 'waived').reduce((s, p) => s + (Number(p.amount) || 0), 0)
+      // A waiver lowers this unit's dues for the period, so it is neither debt nor income.
+      const expected = Math.max(0, fee * totalMonths - waived)
       // Toward this period's dues we count at most what was owed; anything beyond
       // is overpayment (a lump/advance or old-debt catch-up), not period income.
       const counted = Math.min(collected, expected)
@@ -229,7 +233,7 @@ function Payments() {
       const gap = Math.max(0, expected - collected)
       const paidMonths = unitPayments.filter((p) => p.status === 'paid').length
       const partialMonths = unitPayments.filter((p) => p.status === 'partial').length
-      return { unit, fee, expected, collected, counted, overpaid, gap, totalMonths, paidMonths, partialMonths }
+      return { unit, fee, expected, collected, waived, counted, overpaid, gap, totalMonths, paidMonths, partialMonths }
     })
   }, [allUnits, allPayments, selectedYear, buildingFilter, buildingMap, unitMap])
 

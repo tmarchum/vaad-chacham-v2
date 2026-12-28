@@ -11,8 +11,10 @@
 import { supabase } from '@/lib/supabase'
 import { calcUnitFee } from '@/lib/utils'
 
-// A payment record counts as money received unless it is a charge placeholder.
-const NOT_MONEY = ['unpaid', 'overdue']
+// A payment record counts as money received unless it is a charge placeholder
+// or a waiver. A waiver ('waived') is a debt the committee forgave: it is not
+// income, but it does clear what the unit owes (it lowers the dues, below).
+const NOT_MONEY = ['unpaid', 'overdue', 'waived']
 
 /** 'YYYY-MM' list from first to last, inclusive. */
 export function monthRange(first, last) {
@@ -85,20 +87,26 @@ export function unitDebt(fee, payments, months) {
   fee = Number(fee) || 0
   const inPeriod = new Set(months)
   const last = months[months.length - 1]
+  const inWindow = (p) => inPeriod.has(p.month) || (last && p.month > last)
   const paid = (payments || [])
     .filter(p => !NOT_MONEY.includes(p.status))
     // money filed under a month after the period is still money received
-    .filter(p => inPeriod.has(p.month) || (last && p.month > last))
+    .filter(inWindow)
+    .reduce((s, p) => s + (Number(p.amount) || 0), 0)
+  // A waiver is not income, but it clears what the unit owes: it lowers the dues.
+  const waived = (payments || [])
+    .filter(p => p.status === 'waived')
+    .filter(inWindow)
     .reduce((s, p) => s + (Number(p.amount) || 0), 0)
   const expected = fee * months.length
-  let debt = Math.round((expected - paid) * 100) / 100
+  let debt = Math.round((expected - paid - waived) * 100) / 100
   // Rounding noise (a 257.5 fee paid as 258) and pennies are not a debt.
   if (fee <= 0 || debt < fee * 0.1) debt = 0
-  if (debt === 0) return { debt: 0, paid, expected, unpaid_months: [], months_overdue: 0, full_months: 0 }
+  if (debt === 0) return { debt: 0, paid, expected, waived, unpaid_months: [], months_overdue: 0, full_months: 0 }
 
-  // Oldest month is settled first; what is left uncovered is what is owed.
+  // Oldest month is settled first; what paid and waived cover is not owed.
   const unpaid_months = []
-  let left = paid
+  let left = paid + waived
   for (const month of months) {
     if (left >= fee - 0.5) { left -= fee; continue }
     if (left > 0.5) {
@@ -109,7 +117,7 @@ export function unitDebt(fee, payments, months) {
     left = 0
   }
   return {
-    debt, paid, expected, unpaid_months,
+    debt, paid, expected, waived, unpaid_months,
     months_overdue: unpaid_months.length,
     full_months: Math.max(1, Math.floor(debt / fee)),
   }

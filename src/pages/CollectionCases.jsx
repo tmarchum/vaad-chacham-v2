@@ -87,6 +87,7 @@ export default function CollectionCases() {
   } = useRealtimeCollection('collectionCases', scope)
   const { data: allNotifications } = useCollection('notificationLog', scope)
   const { data: allUnits } = useCollection('units', scope)
+  const { create: createPayment } = useCollection('payments', scope)
   const { data: allResidents } = useCollection('residents')
   const { update: updateBuilding } = useCollection('buildings')
   // Audit trail of the kill switch (written by a DB trigger, admin-readable).
@@ -144,9 +145,11 @@ export default function CollectionCases() {
   const [caseDialog, setCaseDialog]       = useState(null)   // null | 'new' | case object
   const [payDialog, setPayDialog]         = useState(null)   // null | case object
   const [noteDialog, setNoteDialog]       = useState(null)   // null | case object
+  const [waiveDialog, setWaiveDialog]     = useState(null)   // null | case object
   const [deleteTarget, setDeleteTarget]   = useState(null)
   const [form, setForm]                   = useState(EMPTY_CASE)
   const [payForm, setPayForm]             = useState(EMPTY_PAYMENT)
+  const [waiveForm, setWaiveForm]         = useState({ amount: '', reason: '' })
   const [noteText, setNoteText]           = useState('')
   const [saving, setSaving]               = useState(false)
 
@@ -296,6 +299,50 @@ export default function CollectionCases() {
       setPayDialog(null)
     } catch {
       toastError('שגיאה בשמירת תשלום')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  // ── Handler: Waive / write off debt ───────────────────────────────────────
+  // Records the forgiven amount as a 'waived' payment (not income) that lowers
+  // the unit's dues, so it leaves the debt reports and survives recompute.
+  const openWaive = (e, c) => {
+    e.stopPropagation()
+    setWaiveForm({ amount: c.total_debt || '', reason: '' })
+    setWaiveDialog(c)
+  }
+
+  const handleSaveWaive = async () => {
+    if (!waiveDialog) return
+    const amount = parseFloat(waiveForm.amount) || 0
+    if (amount <= 0) { toastError('יש להזין סכום'); return }
+    if (!waiveForm.reason.trim()) { toastError('יש להזין סיבה למחיקה/פטור'); return }
+    setSaving(true)
+    try {
+      const month = (Array.isArray(waiveDialog.unpaid_months) && waiveDialog.unpaid_months[0]?.month)
+        || new Date().toISOString().slice(0, 7)
+      await createPayment({
+        unitId: waiveDialog.unit_id,
+        buildingId: selectedBuilding.id,
+        amount, month, status: 'waived', method: 'waiver',
+        paidAt: new Date().toISOString(),
+        notes: `מחיקת חוב/פטור: ${waiveForm.reason.trim()}`,
+      })
+      const remaining = Math.max(0, (waiveDialog.total_debt || 0) - amount)
+      const history = Array.isArray(waiveDialog.history) ? [...waiveDialog.history] : []
+      history.push({ date: new Date().toISOString(), note: `חוב נמחק/נפטר: ${formatCurrency(amount)} — ${waiveForm.reason.trim()}` })
+      await update(waiveDialog.id, {
+        total_debt: remaining,
+        status: remaining === 0 ? 'closed' : 'open',
+        months_overdue: remaining === 0 ? 0 : waiveDialog.months_overdue,
+        history,
+      })
+      setWaiveDialog(null)
+      toast('החוב נמחק/נפטר — לא ייכלל יותר בדוחות')
+    } catch (e) {
+      console.error('waive error', e)
+      toastError('שגיאה במחיקת החוב')
     } finally {
       setSaving(false)
     }
@@ -596,6 +643,16 @@ export default function CollectionCases() {
                     </button>
                   )}
 
+                  {c.status !== 'closed' && (
+                    <button
+                      onClick={(e) => openWaive(e, c)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-orange-50 border border-orange-200 text-orange-700 hover:bg-orange-100 transition-all"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      מחיקת חוב / פטור
+                    </button>
+                  )}
+
                   <button
                     onClick={(e) => openNote(e, c)}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-purple-50 border border-purple-200 text-purple-700 hover:bg-purple-100 transition-all"
@@ -798,6 +855,50 @@ export default function CollectionCases() {
               <Button variant="ghost" onClick={() => setPayDialog(null)}>ביטול</Button>
               <Button onClick={handleSavePayment} disabled={saving}>
                 {saving ? 'שומר...' : 'אשר תשלום'}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── Waive / write-off Dialog ── */}
+      <Dialog open={!!waiveDialog} onOpenChange={() => setWaiveDialog(null)}>
+        <DialogContent className="w-full max-w-sm">
+          <DialogHeader>
+            <DialogTitle>מחיקת חוב / פטור</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4 mt-2">
+            <div className="rounded-lg bg-orange-50 border border-orange-200 px-4 py-3 text-sm text-orange-800">
+              חוב נוכחי: <strong>{formatCurrency(waiveDialog?.total_debt || 0)}</strong>
+              <p className="text-xs mt-1 text-orange-700">הסכום שיימחק לא ייחשב כהכנסה, יירד מהחוב ומהיעד, ולא יוצג יותר בדוחות.</p>
+            </div>
+            <FormField
+              label="סכום למחיקה/פטור (₪) *"
+              type="number"
+              value={waiveForm.amount}
+              onChange={e => setWaiveForm(f => ({ ...f, amount: e.target.value }))}
+              placeholder="0"
+            />
+            <div>
+              <label className="block text-sm font-medium text-[var(--text-secondary)] mb-1.5">סיבה *</label>
+              <textarea
+                value={waiveForm.reason}
+                onChange={e => setWaiveForm(f => ({ ...f, reason: e.target.value }))}
+                rows={3}
+                className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm resize-none focus:outline-none focus:ring-2 focus:ring-[var(--primary)]/20"
+                placeholder="לדוגמה: חוב אבוד, פטור שאושר בוועד, הסדר..."
+              />
+            </div>
+            {waiveForm.amount && parseFloat(waiveForm.amount) >= (waiveDialog?.total_debt || 0) && (
+              <div className="rounded-lg bg-green-50 border border-green-200 px-3 py-2 text-xs text-green-800 flex items-center gap-2">
+                <Check className="h-3.5 w-3.5" />
+                מחיקה מלאה — התיק ייסגר ולא ייפתח שוב בחישוב מחדש
+              </div>
+            )}
+            <div className="flex gap-2 justify-end pt-1">
+              <Button variant="ghost" onClick={() => setWaiveDialog(null)}>ביטול</Button>
+              <Button onClick={handleSaveWaive} disabled={saving || !waiveForm.reason.trim()}>
+                {saving ? 'שומר...' : 'אשר מחיקה'}
               </Button>
             </div>
           </div>
