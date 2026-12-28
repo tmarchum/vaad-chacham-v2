@@ -123,6 +123,27 @@ export function unitDebt(fee, payments, months) {
   }
 }
 
+// The escalation ladder: recommended steps by how many days a debt has been
+// outstanding. Manual-initiated — the system only says which step is due now.
+export const escalationLadder = [
+  { key: 'reminder',  label: 'תזכורת',            day: 0 },
+  { key: 'reminder2', label: 'תזכורת שנייה',       day: 7 },
+  { key: 'warning',   label: 'אזהרה',             day: 14 },
+  { key: 'letter',    label: 'מכתב התראה',         day: 30 },
+  { key: 'legal',     label: 'העברה לטיפול משפטי',  day: 60 },
+]
+
+// The step due now for a debt outstanding `daysOutstanding` days, the next step,
+// and the days left until it.
+export function escalationStep(daysOutstanding) {
+  const d = Number(daysOutstanding) || 0
+  let current = escalationLadder[0]
+  for (const s of escalationLadder) { if (d >= s.day) current = s; else break }
+  const idx = escalationLadder.indexOf(current)
+  const next = escalationLadder[idx + 1] || null
+  return { current, next, daysToNext: next ? Math.max(0, next.day - d) : null }
+}
+
 // Escalation level by number of unpaid months (deterministic)
 export function escalationForMonths(months) {
   if (months >= 6) return 'legal_action'

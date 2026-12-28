@@ -4,8 +4,9 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { formatCurrency, sortByUnitNumber } from '@/lib/utils'
-import { syncCollectionCases } from '@/lib/collectionBalance'
-import { waLink } from '@/lib/phone'
+import { syncCollectionCases, escalationStep } from '@/lib/collectionBalance'
+import { sendOrOpen } from '@/lib/whatsapp'
+import { printWarningLetter } from '@/lib/warningLetter'
 import { PageHeader } from '@/components/common/PageHeader'
 import { StatCard } from '@/components/common/StatCard'
 import { FilterPills } from '@/components/common/FilterPills'
@@ -368,6 +369,26 @@ export default function CollectionCases() {
     }
   }
 
+  // ── Handler: Warning letter (print / save as PDF) ─────────────────────────
+  const openLetter = (e, c) => {
+    e.stopPropagation()
+    printWarningLetter({ building: selectedBuilding, caseRow: c, unit: unitInfo[c.unit_id] })
+    const history = Array.isArray(c.history) ? [...c.history] : []
+    history.push({ date: new Date().toISOString(), note: 'מכתב התראה הופק' })
+    update(c.id, { history, escalation_level: 'legal_warning' })
+  }
+
+  // Recommended escalation step by how long the debt has been outstanding.
+  const stepFor = (c) => {
+    let days = (c.months_overdue || 1) * 30
+    const m = Array.isArray(c.unpaid_months) && c.unpaid_months[0]?.month
+    if (m) {
+      const [y, mo] = m.split('-').map(Number)
+      days = Math.max(days, Math.round((Date.now() - new Date(y, mo - 1, 1).getTime()) / 86400000))
+    }
+    return escalationStep(days)
+  }
+
   // ── Handler: WhatsApp Reminder ────────────────────────────────────────────
   const sendWhatsApp = async (e, c) => {
     e.stopPropagation()
@@ -381,22 +402,27 @@ export default function CollectionCases() {
     const phone = c.resident_phone || live.phone || ''
     const family = c.resident_name || live.residentName || ''
     const who = family ? `משפחת ${family}` : `דיירי דירה ${live.number || c.unit_number || ''}`.trim()
-    const amount = formatCurrency(c.total_debt || 0)
+    const amountNum = Math.round(Number(c.total_debt) || 0)
+    const amount = formatCurrency(amountNum)
     const months = c.months_overdue || 1
+    const periodLabel = (Array.isArray(c.unpaid_months) && c.unpaid_months[0]?.month)
+      ? monthLabel(c.unpaid_months[0].month) : 'השוטף'
     const building = selectedBuilding?.name || 'הבניין'
+    // Fallback free text (used only if the system gateway can't carry it).
     const msg =
       `שלום ${who},\n\nאנו פונים אליך בעניין יתרת חוב ועד בית לבניין "${building}".\n\n` +
       `סה"כ חוב: ${amount}\nחודשים באיחור: ${months}\n\n` +
       `נבקשך להסדיר את התשלום בהקדם האפשרי.\n\nתודה, ועד הבניין`
-    // Deliberately a MANUAL wa.me link (never the GreenAPI system gateway —
-    // that channel is vendor-only; dunning stays human-initiated). waLink
-    // validates the number instead of the old hand-rolled 972-prefix mangling.
-    const url = waLink(phone, msg) || `https://wa.me/?text=${encodeURIComponent(msg)}`
-    window.open(url, '_blank')
+    // Prefer the approved template through the system WhatsApp gateway (logged
+    // server-side); fall back to a manual wa.me link if the gateway can't send.
+    await sendOrOpen(phone, msg, {
+      audience: 'resident',
+      template: { key: 'resident_payment_reminder', variables: [who, periodLabel, String(amountNum)] },
+      buildingId: selectedBuilding?.id, unitId: c.unit_id,
+    })
 
-    // Log to history (fire-and-forget is acceptable here; user already has the WA window open)
     const history = Array.isArray(c.history) ? [...c.history] : []
-    history.push({ date: new Date().toISOString(), note: 'תזכורת WhatsApp נשלחה' })
+    history.push({ date: new Date().toISOString(), note: 'תזכורת תשלום נשלחה (תבנית)' })
     update(c.id, { history, escalation_level: c.escalation_level === 'none' ? 'reminder' : c.escalation_level })
   }
 
@@ -653,6 +679,16 @@ export default function CollectionCases() {
                     </button>
                   )}
 
+                  {c.status !== 'closed' && (
+                    <button
+                      onClick={(e) => openLetter(e, c)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-red-50 border border-red-200 text-red-700 hover:bg-red-100 transition-all"
+                    >
+                      <FileText className="h-3.5 w-3.5" />
+                      מכתב התראה
+                    </button>
+                  )}
+
                   <button
                     onClick={(e) => openNote(e, c)}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-purple-50 border border-purple-200 text-purple-700 hover:bg-purple-100 transition-all"
@@ -685,6 +721,16 @@ export default function CollectionCases() {
                 {/* ── Expanded details ── */}
                 {expanded && (
                   <div className="mt-4 pt-4 border-t border-[var(--border)] space-y-4">
+                    {c.status !== 'closed' && (() => {
+                      const st = stepFor(c)
+                      return (
+                        <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-800">
+                          שלב מומלץ לפי ותק החוב: <strong>{st.current.label}</strong>
+                          {st.next && <> · הבא: {st.next.label} בעוד {st.daysToNext} ימים</>}
+                          <span className="block text-[11px] text-amber-700 mt-0.5">ההסלמה יזומה ידנית — זו המלצה בלבד.</span>
+                        </div>
+                      )
+                    })()}
                     <div className="grid grid-cols-2 gap-3 text-sm">
                       <div><span className="text-[var(--text-muted)] text-xs">טלפון:</span><p className="font-medium">{c.resident_phone || live.phone || '-'}</p></div>
                       <div><span className="text-[var(--text-muted)] text-xs">אימייל:</span><p className="font-medium truncate">{c.resident_email || live.email || '-'}</p></div>
