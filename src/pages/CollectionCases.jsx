@@ -397,65 +397,70 @@ export default function CollectionCases() {
     .sort()
     .slice(-1)[0] || null
 
-  // ── Handler: WhatsApp Reminder ────────────────────────────────────────────
-  // Minutes to block re-sending a reminder to the same case (guards against a
-  // double-click while the first send is still in flight, or a hurried re-send).
+  // ── Handler: WhatsApp dunning (reminder / warning / final notice) ──────────
+  // Minutes to block re-sending the SAME step to the same case (guards against
+  // a double-click while the first send is still in flight, or a hurried resend).
   const REMINDER_COOLDOWN_MIN = 10
 
-  const sendWhatsApp = async (e, c) => {
+  // Each dunning step → its approved Meta template and how to fill its variables.
+  const WA_STEPS = {
+    reminder: { templateKey: 'resident_payment_reminder', label: 'תזכורת', confirmManual: true,
+      escalation: (c) => (c.escalation_level === 'none' ? 'reminder' : c.escalation_level),
+      vars: ({ who, periodLabel, amountNum }) => [who, periodLabel, String(amountNum)] },
+    warning:  { templateKey: 'resident_payment_warning', label: 'אזהרה',
+      escalation: () => 'warning',
+      vars: ({ who, amountNum, months }) => [who, String(amountNum), String(months)] },
+    final:    { templateKey: 'resident_payment_final_notice', label: 'התראה אחרונה',
+      escalation: () => 'legal_warning',
+      vars: ({ who, amountNum, deadlineStr }) => [who, String(amountNum), deadlineStr] },
+  }
+
+  const sendCaseWhatsapp = async (e, c, kind = 'reminder') => {
     e.stopPropagation()
-    if (!notificationsEnabled) {
-      toastError('יש להפעיל שליחת התראות כדי לשלוח תזכורת')
-      return
-    }
+    const step = WA_STEPS[kind]
+    if (!step) return
+    if (!notificationsEnabled) { toastError('יש להפעיל שליחת התראות כדי לשלוח'); return }
     if (sendingReminderId) return // a send is already in flight — ignore the extra click
-    // Already reminded recently? Don't send again for the same case.
-    const lastReminder = (Array.isArray(c.history) ? c.history : [])
-      .filter((h) => String(h.note || '').includes('תזכורת'))
+    // Same step sent recently? Don't send it again for this case.
+    const last = (Array.isArray(c.history) ? c.history : [])
+      .filter((h) => String(h.note || '').includes(step.label))
       .map((h) => new Date(h.date).getTime())
       .filter((t) => !Number.isNaN(t))
       .sort((a, b) => b - a)[0]
-    if (lastReminder && (Date.now() - lastReminder) < REMINDER_COOLDOWN_MIN * 60000) {
-      const mins = Math.max(1, Math.ceil((REMINDER_COOLDOWN_MIN * 60000 - (Date.now() - lastReminder)) / 60000))
-      toastError(`כבר נשלחה תזכורת לאחרונה — אפשר לשלוח שוב בעוד ${mins} דק׳`)
+    if (last && (Date.now() - last) < REMINDER_COOLDOWN_MIN * 60000) {
+      const mins = Math.max(1, Math.ceil((REMINDER_COOLDOWN_MIN * 60000 - (Date.now() - last)) / 60000))
+      toastError(`כבר נשלחה ${step.label} לאחרונה — אפשר לשלוח שוב בעוד ${mins} דק׳`)
       return
     }
     setSendingReminderId(c.id)
     try {
-    const live = unitInfo[c.unit_id] || {}
-    // The debt belongs to the person on the case, not to whoever lives in
-    // the unit today — prefer the case snapshot over the live resident.
-    const phone = c.resident_phone || live.phone || ''
-    const family = c.resident_name || live.residentName || ''
-    const who = family ? `משפחת ${family}` : `דיירי דירה ${live.number || c.unit_number || ''}`.trim()
-    const amountNum = Math.round(Number(c.total_debt) || 0)
-    const amount = formatCurrency(amountNum)
-    const months = c.months_overdue || 1
-    const periodLabel = (Array.isArray(c.unpaid_months) && c.unpaid_months[0]?.month)
-      ? monthLabel(c.unpaid_months[0].month) : 'השוטף'
-    // Sent ONLY through the approved Meta template via the official gateway —
-    // no WhatsApp Web / wa.me fallback. The free text is carried only so a
-    // GreenAPI gateway (if that were the provider) has a body; on the Cloud API
-    // the template is what goes out.
-    const msg =
-      `שלום ${who},\n\nאנו פונים אליך בעניין יתרת חוב ועד בית לבניין "${selectedBuilding?.name || 'הבניין'}".\n\n` +
-      `סה"כ חוב: ${amount}\nחודשים באיחור: ${months}\n\n` +
-      `נבקשך להסדיר את התשלום בהקדם האפשרי.\n\nתודה, ועד הבניין`
-    const res = await systemSendWhatsapp(phone, msg, {
-      audience: 'resident',
-      template: { key: 'resident_payment_reminder', variables: [who, periodLabel, String(amountNum)] },
-      buildingId: selectedBuilding?.id, unitId: c.unit_id,
-      confirmManual: true,
-    })
-    if (!res.sent) {
-      toastError(res.reason === 'not_whatsappable' ? 'אין מספר וואטסאפ תקין לדייר' : 'שליחת התזכורת דרך התבנית נכשלה')
-      return
-    }
-
-    const history = Array.isArray(c.history) ? [...c.history] : []
-    history.push({ date: new Date().toISOString(), note: `תזכורת תשלום נשלחה בוואטסאפ (${amount})` })
-    update(c.id, { history, escalation_level: c.escalation_level === 'none' ? 'reminder' : c.escalation_level })
-    toast(`✓ תזכורת נשלחה לדירה ${live.number || c.unit_number || ''} בוואטסאפ`)
+      const live = unitInfo[c.unit_id] || {}
+      // The debt belongs to the person on the case, not to whoever lives in the
+      // unit today — prefer the case snapshot over the live resident.
+      const phone = c.resident_phone || live.phone || ''
+      const family = c.resident_name || live.residentName || ''
+      const who = family ? `משפחת ${family}` : `דיירי דירה ${live.number || c.unit_number || ''}`.trim()
+      const amountNum = Math.round(Number(c.total_debt) || 0)
+      const amount = formatCurrency(amountNum)
+      const months = c.months_overdue || 1
+      const periodLabel = (Array.isArray(c.unpaid_months) && c.unpaid_months[0]?.month)
+        ? monthLabel(c.unpaid_months[0].month) : 'השוטף'
+      const deadlineStr = new Date(Date.now() + 7 * 86400000).toLocaleDateString('he-IL', { day: 'numeric', month: 'long', year: 'numeric' })
+      // Sent ONLY through the approved Meta template via the official gateway.
+      const res = await systemSendWhatsapp(phone, `${step.label} — יתרת חוב ${amount}`, {
+        audience: 'resident',
+        template: { key: step.templateKey, variables: step.vars({ who, periodLabel, amountNum, months, deadlineStr }) },
+        buildingId: selectedBuilding?.id, unitId: c.unit_id,
+        confirmManual: step.confirmManual,
+      })
+      if (!res.sent) {
+        toastError(res.reason === 'not_whatsappable' ? 'אין מספר וואטסאפ תקין לדייר' : `שליחת ${step.label} דרך התבנית נכשלה`)
+        return
+      }
+      const history = Array.isArray(c.history) ? [...c.history] : []
+      history.push({ date: new Date().toISOString(), note: `${step.label} נשלחה בוואטסאפ (${amount})` })
+      update(c.id, { history, escalation_level: step.escalation(c) })
+      toast(`✓ ${step.label} נשלחה לדירה ${live.number || c.unit_number || ''} בוואטסאפ`)
     } finally {
       setSendingReminderId(null)
     }
@@ -678,9 +683,9 @@ export default function CollectionCases() {
 
                 {/* ── Action buttons ── */}
                 <div className="mt-3 pt-3 border-t border-[var(--border)] flex items-center gap-2 flex-wrap" onClick={e => e.stopPropagation()}>
-                  {/* WhatsApp — disabled when toggle is off */}
+                  {/* WhatsApp dunning steps — disabled when the toggle is off */}
                   <button
-                    onClick={(e) => sendWhatsApp(e, c)}
+                    onClick={(e) => sendCaseWhatsapp(e, c, 'reminder')}
                     disabled={!notificationsEnabled || sendingReminderId === c.id}
                     title={notificationsEnabled ? 'שלח תזכורת WhatsApp' : 'הפעל התראות כדי לשלוח'}
                     className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
@@ -693,6 +698,34 @@ export default function CollectionCases() {
                     {sendingReminderId === c.id ? 'שולח…' : 'תזכורת'}
                     {!notificationsEnabled && <BellOff className="h-3 w-3 opacity-50" />}
                   </button>
+                  {c.status !== 'closed' && (
+                    <button
+                      onClick={(e) => sendCaseWhatsapp(e, c, 'warning')}
+                      disabled={!notificationsEnabled || sendingReminderId === c.id}
+                      title={notificationsEnabled ? 'שלח אזהרה WhatsApp' : 'הפעל התראות כדי לשלוח'}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                        !notificationsEnabled || sendingReminderId === c.id
+                          ? 'bg-gray-50 border border-gray-200 text-gray-400 cursor-not-allowed'
+                          : 'bg-amber-50 border border-amber-200 text-amber-700 hover:bg-amber-100'
+                      }`}
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5" /> אזהרה
+                    </button>
+                  )}
+                  {c.status !== 'closed' && (
+                    <button
+                      onClick={(e) => sendCaseWhatsapp(e, c, 'final')}
+                      disabled={!notificationsEnabled || sendingReminderId === c.id}
+                      title={notificationsEnabled ? 'שלח התראה אחרונה WhatsApp' : 'הפעל התראות כדי לשלוח'}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                        !notificationsEnabled || sendingReminderId === c.id
+                          ? 'bg-gray-50 border border-gray-200 text-gray-400 cursor-not-allowed'
+                          : 'bg-red-50 border border-red-200 text-red-700 hover:bg-red-100'
+                      }`}
+                    >
+                      <AlertTriangle className="h-3.5 w-3.5" /> התראה אחרונה
+                    </button>
+                  )}
                   {lastReminderOf(c) && (
                     <span className="text-[11px] text-green-700 bg-green-50 border border-green-200 rounded-full px-2 py-0.5 inline-flex items-center gap-1">
                       <Check className="h-3 w-3" /> תזכורת אחרונה: {formatDate(lastReminderOf(c))}
