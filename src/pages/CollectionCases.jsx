@@ -153,6 +153,7 @@ export default function CollectionCases() {
   const [waiveForm, setWaiveForm]         = useState({ amount: '', reason: '' })
   const [noteText, setNoteText]           = useState('')
   const [saving, setSaving]               = useState(false)
+  const [sendingReminderId, setSendingReminderId] = useState(null)
 
   // ── Lookups ───────────────────────────────────────────────────────────────
   const unitInfo = useMemo(() => {
@@ -389,13 +390,38 @@ export default function CollectionCases() {
     return escalationStep(days)
   }
 
+  // Date of the last reminder sent for a case (from its history), or null.
+  const lastReminderOf = (c) => (Array.isArray(c.history) ? c.history : [])
+    .filter((h) => String(h.note || '').includes('תזכורת'))
+    .map((h) => h.date)
+    .sort()
+    .slice(-1)[0] || null
+
   // ── Handler: WhatsApp Reminder ────────────────────────────────────────────
+  // Minutes to block re-sending a reminder to the same case (guards against a
+  // double-click while the first send is still in flight, or a hurried re-send).
+  const REMINDER_COOLDOWN_MIN = 10
+
   const sendWhatsApp = async (e, c) => {
     e.stopPropagation()
     if (!notificationsEnabled) {
       toastError('יש להפעיל שליחת התראות כדי לשלוח תזכורת')
       return
     }
+    if (sendingReminderId) return // a send is already in flight — ignore the extra click
+    // Already reminded recently? Don't send again for the same case.
+    const lastReminder = (Array.isArray(c.history) ? c.history : [])
+      .filter((h) => String(h.note || '').includes('תזכורת'))
+      .map((h) => new Date(h.date).getTime())
+      .filter((t) => !Number.isNaN(t))
+      .sort((a, b) => b - a)[0]
+    if (lastReminder && (Date.now() - lastReminder) < REMINDER_COOLDOWN_MIN * 60000) {
+      const mins = Math.max(1, Math.ceil((REMINDER_COOLDOWN_MIN * 60000 - (Date.now() - lastReminder)) / 60000))
+      toastError(`כבר נשלחה תזכורת לאחרונה — אפשר לשלוח שוב בעוד ${mins} דק׳`)
+      return
+    }
+    setSendingReminderId(c.id)
+    try {
     const live = unitInfo[c.unit_id] || {}
     // The debt belongs to the person on the case, not to whoever lives in
     // the unit today — prefer the case snapshot over the live resident.
@@ -427,9 +453,12 @@ export default function CollectionCases() {
     }
 
     const history = Array.isArray(c.history) ? [...c.history] : []
-    history.push({ date: new Date().toISOString(), note: 'תזכורת תשלום נשלחה (תבנית Meta)' })
+    history.push({ date: new Date().toISOString(), note: `תזכורת תשלום נשלחה בוואטסאפ (${amount})` })
     update(c.id, { history, escalation_level: c.escalation_level === 'none' ? 'reminder' : c.escalation_level })
-    toast('תזכורת נשלחה דרך התבנית')
+    toast(`✓ תזכורת נשלחה לדירה ${live.number || c.unit_number || ''} בוואטסאפ`)
+    } finally {
+      setSendingReminderId(null)
+    }
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -652,18 +681,23 @@ export default function CollectionCases() {
                   {/* WhatsApp — disabled when toggle is off */}
                   <button
                     onClick={(e) => sendWhatsApp(e, c)}
-                    disabled={!notificationsEnabled}
+                    disabled={!notificationsEnabled || sendingReminderId === c.id}
                     title={notificationsEnabled ? 'שלח תזכורת WhatsApp' : 'הפעל התראות כדי לשלוח'}
                     className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                      notificationsEnabled
-                        ? 'bg-green-50 border border-green-200 text-green-700 hover:bg-green-100'
-                        : 'bg-gray-50 border border-gray-200 text-gray-400 cursor-not-allowed'
+                      !notificationsEnabled || sendingReminderId === c.id
+                        ? 'bg-gray-50 border border-gray-200 text-gray-400 cursor-not-allowed'
+                        : 'bg-green-50 border border-green-200 text-green-700 hover:bg-green-100'
                     }`}
                   >
                     <MessageSquare className="h-3.5 w-3.5" />
-                    תזכורת
+                    {sendingReminderId === c.id ? 'שולח…' : 'תזכורת'}
                     {!notificationsEnabled && <BellOff className="h-3 w-3 opacity-50" />}
                   </button>
+                  {lastReminderOf(c) && (
+                    <span className="text-[11px] text-green-700 bg-green-50 border border-green-200 rounded-full px-2 py-0.5 inline-flex items-center gap-1">
+                      <Check className="h-3 w-3" /> תזכורת אחרונה: {formatDate(lastReminderOf(c))}
+                    </span>
+                  )}
 
                   {c.status !== 'closed' && (
                     <button
