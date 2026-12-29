@@ -57,6 +57,7 @@ export async function systemSendWhatsapp(phone, message, opts = {}) {
       audience: opts.audience || 'vendor', to: wa,
       templateKey: opts.template.key, variables: opts.template.variables || [],
       buildingId: opts.buildingId, unitId: opts.unitId,
+      confirmManual: opts.confirmManual,
     })
   }
   if (provider !== 'greenapi') return { sent: false, reason: 'disabled' }

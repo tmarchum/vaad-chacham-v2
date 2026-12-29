@@ -419,6 +419,7 @@ export default function CollectionCases() {
       audience: 'resident',
       template: { key: 'resident_payment_reminder', variables: [who, periodLabel, String(amountNum)] },
       buildingId: selectedBuilding?.id, unitId: c.unit_id,
+      confirmManual: true,
     })
     if (!res.sent) {
       toastError(res.reason === 'not_whatsappable' ? 'אין מספר וואטסאפ תקין לדייר' : 'שליחת התזכורת דרך התבנית נכשלה')
