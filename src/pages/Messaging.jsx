@@ -18,7 +18,9 @@ import { sendWhatsappTemplate, logManualSend, resetWhatsappEnabledCache } from '
 import {
   MessageCircle, Send, FileText, ScrollText, PlugZap, CheckCircle2, XCircle, Clock,
   Copy, RefreshCw, ShieldCheck, Mail, Bell, Phone, ArrowDownLeft, Users, Store, Bot, AlertTriangle,
+  MessagesSquare,
 } from 'lucide-react'
+import { ResidentInbox, ResidentChat } from '@/components/residents/ResidentChat'
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -176,6 +178,7 @@ export default function Messaging() {
   const dir = useUnitDirectory(selectedBuilding?.id)
 
   const [tab, setTab] = useState('send')
+  const [chatResident, setChatResident] = useState(null)
   const [cfg, setCfg] = useState(null)       // whatsapp function config response
   const [templates, setTemplates] = useState([])
   const [vendors, setVendors] = useState([])
@@ -210,6 +213,7 @@ export default function Messaging() {
 
   const tabs = [
     { key: 'send', label: 'שליחת הודעה', icon: Send },
+    { key: 'resident_chats', label: 'שיחות דיירים', icon: MessagesSquare },
     { key: 'templates', label: 'תבניות', icon: FileText, count: templates.length },
     ...(isAdmin ? [
       { key: 'log', label: 'יומן הודעות', icon: ScrollText },
@@ -247,12 +251,17 @@ export default function Messaging() {
         <SendPanel templates={templates} officialOn={officialOn} dir={dir} vendors={vendors}
           building={selectedBuilding} onSent={loadStats} />
       )}
+      {tab === 'resident_chats' && (
+        <ResidentInbox dir={dir} onOpen={setChatResident} />
+      )}
       {tab === 'templates' && (
         <TemplatesPanel templates={templates} isAdmin={isAdmin} wabaId={official?.waba_id} officialOn={!!official?.waba_id && cfg?.has_token}
           reload={loadTemplates} />
       )}
       {tab === 'log' && isAdmin && <LogPanel />}
       {tab === 'connection' && isAdmin && <ConnectionPanel cfg={cfg} reload={loadConfig} />}
+
+      <ResidentChat resident={chatResident} onClose={() => setChatResident(null)} />
     </div>
   )
 }
