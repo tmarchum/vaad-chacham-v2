@@ -5,6 +5,12 @@ on:
     branches:
       - main
 
+# One deploy at a time, newest wins: parallel runs once let an older commit
+# finish last and replace a newer one.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: true
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
