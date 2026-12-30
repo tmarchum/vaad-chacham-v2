@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { formatCurrency, sortByUnitNumber } from '@/lib/utils'
 import { syncCollectionCases, escalationStep } from '@/lib/collectionBalance'
 import { systemSendWhatsapp } from '@/lib/whatsapp'
+import { isMobile } from '@/lib/phone'
 import { printWarningLetter } from '@/lib/warningLetter'
 import { PageHeader } from '@/components/common/PageHeader'
 import { StatCard } from '@/components/common/StatCard'
@@ -392,7 +393,7 @@ export default function CollectionCases() {
 
   // Date of the last reminder sent for a case (from its history), or null.
   const lastReminderOf = (c) => (Array.isArray(c.history) ? c.history : [])
-    .filter((h) => String(h.note || '').includes('תזכורת'))
+    .filter((h) => /^תזכורת.*נשלחה/.test(String(h.note || ''))) // only real sends, not notes that mention one
     .map((h) => h.date)
     .sort()
     .slice(-1)[0] || null
@@ -425,11 +426,18 @@ export default function CollectionCases() {
         String(Math.round(Number(sf.paid))), String(Math.round(Number(sf.expected))), String(Math.round(Number(sf.diff)))] },
   }
 
+  // The debt belongs to the person on the case, not to whoever lives in the unit
+  // today, so the case's own number comes first. '' when neither is a mobile.
+  const waPhoneOf = (c) =>
+    [c.resident_phone, unitInfo[c.unit_id]?.phone].find(isMobile) || ''
+
   const sendCaseWhatsapp = async (e, c, kind = 'reminder') => {
     e.stopPropagation()
     const step = WA_STEPS[kind]
     if (!step) return
     if (!notificationsEnabled) { toastError('יש להפעיל שליחת התראות כדי לשלוח'); return }
+    const phone = waPhoneOf(c)
+    if (!phone) { toastError('אין נייד לדירה, אי אפשר לשלוח'); return }
     if (sendingReminderId) return // a send is already in flight — ignore the extra click
     const sf = shortfallMonthOf(c)
     if (kind === 'shortfall' && !sf) { toastError('אין חודש עם תשלום חלקי לפירוט'); return }
@@ -447,9 +455,6 @@ export default function CollectionCases() {
     setSendingReminderId(c.id)
     try {
       const live = unitInfo[c.unit_id] || {}
-      // The debt belongs to the person on the case, not to whoever lives in the
-      // unit today — prefer the case snapshot over the live resident.
-      const phone = c.resident_phone || live.phone || ''
       const family = c.resident_name || live.residentName || ''
       const who = family ? `משפחת ${family}` : `דיירי דירה ${live.number || c.unit_number || ''}`.trim()
       const amountNum = Math.round(Number(c.total_debt) || 0)
@@ -591,6 +596,9 @@ export default function CollectionCases() {
             const level     = LEVEL_CONFIG[c.escalation_level] || LEVEL_CONFIG.none
             const status    = STATUS_CONFIG[c.status] || STATUS_CONFIG.open
             const expanded  = expandedId === c.id
+            const sendBlocked = !waPhoneOf(c) ? 'אין נייד לדירה, אי אפשר לשלוח'
+              : !notificationsEnabled ? 'הפעל התראות כדי לשלוח' : null
+            const canSend   = !sendBlocked
             const caseNotifs = allNotifications.filter(n => n.case_id === c.id)
             const live      = unitInfo[c.unit_id] || {}
             const unitNumber   = live.number || c.unit_number
@@ -698,10 +706,10 @@ export default function CollectionCases() {
                   {/* WhatsApp dunning steps — disabled when the toggle is off */}
                   <button
                     onClick={(e) => sendCaseWhatsapp(e, c, 'reminder')}
-                    disabled={!notificationsEnabled || sendingReminderId === c.id}
-                    title={notificationsEnabled ? 'שלח תזכורת WhatsApp' : 'הפעל התראות כדי לשלוח'}
+                    disabled={!canSend || sendingReminderId === c.id}
+                    title={sendBlocked || 'שלח תזכורת WhatsApp'}
                     className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                      !notificationsEnabled || sendingReminderId === c.id
+                      !canSend || sendingReminderId === c.id
                         ? 'bg-gray-50 border border-gray-200 text-gray-400 cursor-not-allowed'
                         : 'bg-green-50 border border-green-200 text-green-700 hover:bg-green-100'
                     }`}
@@ -713,10 +721,10 @@ export default function CollectionCases() {
                   {c.status !== 'closed' && shortfallMonthOf(c) && (
                     <button
                       onClick={(e) => sendCaseWhatsapp(e, c, 'shortfall')}
-                      disabled={!notificationsEnabled || sendingReminderId === c.id}
-                      title={notificationsEnabled ? 'שלח פירוט: התקבלו X מתוך Y' : 'הפעל התראות כדי לשלוח'}
+                      disabled={!canSend || sendingReminderId === c.id}
+                      title={sendBlocked || 'שלח פירוט: התקבלו X מתוך Y'}
                       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                        !notificationsEnabled || sendingReminderId === c.id
+                        !canSend || sendingReminderId === c.id
                           ? 'bg-gray-50 border border-gray-200 text-gray-400 cursor-not-allowed'
                           : 'bg-blue-50 border border-blue-200 text-blue-700 hover:bg-blue-100'
                       }`}
@@ -727,10 +735,10 @@ export default function CollectionCases() {
                   {c.status !== 'closed' && (
                     <button
                       onClick={(e) => sendCaseWhatsapp(e, c, 'warning')}
-                      disabled={!notificationsEnabled || sendingReminderId === c.id}
-                      title={notificationsEnabled ? 'שלח אזהרה WhatsApp' : 'הפעל התראות כדי לשלוח'}
+                      disabled={!canSend || sendingReminderId === c.id}
+                      title={sendBlocked || 'שלח אזהרה WhatsApp'}
                       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                        !notificationsEnabled || sendingReminderId === c.id
+                        !canSend || sendingReminderId === c.id
                           ? 'bg-gray-50 border border-gray-200 text-gray-400 cursor-not-allowed'
                           : 'bg-amber-50 border border-amber-200 text-amber-700 hover:bg-amber-100'
                       }`}
@@ -741,16 +749,21 @@ export default function CollectionCases() {
                   {c.status !== 'closed' && (
                     <button
                       onClick={(e) => sendCaseWhatsapp(e, c, 'final')}
-                      disabled={!notificationsEnabled || sendingReminderId === c.id}
-                      title={notificationsEnabled ? 'שלח התראה אחרונה WhatsApp' : 'הפעל התראות כדי לשלוח'}
+                      disabled={!canSend || sendingReminderId === c.id}
+                      title={sendBlocked || 'שלח התראה אחרונה WhatsApp'}
                       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                        !notificationsEnabled || sendingReminderId === c.id
+                        !canSend || sendingReminderId === c.id
                           ? 'bg-gray-50 border border-gray-200 text-gray-400 cursor-not-allowed'
                           : 'bg-red-50 border border-red-200 text-red-700 hover:bg-red-100'
                       }`}
                     >
                       <AlertTriangle className="h-3.5 w-3.5" /> התראה אחרונה
                     </button>
+                  )}
+                  {!waPhoneOf(c) && (
+                    <span className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-full px-2 py-0.5">
+                      אין נייד לדירה, אי אפשר לשלוח
+                    </span>
                   )}
                   {lastReminderOf(c) && (
                     <span className="text-[11px] text-green-700 bg-green-50 border border-green-200 rounded-full px-2 py-0.5 inline-flex items-center gap-1">
