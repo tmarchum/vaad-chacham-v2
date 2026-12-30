@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
+import { Capacitor } from '@capacitor/core'
 import { supabase } from '@/lib/supabase'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useConfirm } from '@/lib/confirm'
 import { joinUrl } from '@/lib/joinLink'
 import { toast, toastError } from '@/lib/toast'
-import { Link2, Copy, RefreshCw, Loader2, Download } from 'lucide-react'
+import { Link2, Copy, RefreshCw, Loader2, Download, Printer } from 'lucide-react'
 
 /**
  * The building's own join link, for the committee to hand out: the link, a QR
@@ -64,6 +65,24 @@ export function BuildingJoinLink({ building, inline = false }) {
     }
   }
 
+  const handleFlyer = async (landscape) => {
+    // Opened before anything is awaited: a later window.open is blocked as a popup
+    const w = window.open('', '_blank')
+    if (!w) {
+      toastError('הדפדפן חסם את פתיחת הפלאייר. אשרו חלונות קופצים ונסו שוב.')
+      return
+    }
+    try {
+      const { residentFlyerHtml } = await import('@/lib/residentFlyer')
+      w.document.open()
+      w.document.write(residentFlyerHtml({ building, code, landscape }))
+      w.document.close()
+    } catch {
+      w.close()
+      toastError('לא הצלחנו להכין את הפלאייר. נסו שוב.')
+    }
+  }
+
   const handleRotate = async () => {
     const ok = await confirm({
       title: 'להחליף את קישור הבניין?',
@@ -97,6 +116,17 @@ export function BuildingJoinLink({ building, inline = false }) {
           <a href={qr} download={`vaad1-join-${code}.png`} className="text-[13px] font-semibold text-[var(--primary)] flex items-center gap-1">
             <Download className="h-3.5 w-3.5" />הורדת הקוד להדפסה
           </a>
+        </div>
+      )}
+      {/* Printing needs a browser window, which the installed app doesn't have */}
+      {!Capacitor.isNativePlatform() && (
+        <div className="pt-3 border-t border-[var(--outline-variant)] space-y-2">
+          <p className="text-[13px] font-semibold text-[var(--text-primary)]">פלאייר לדיירים, מוכן להדפסה</p>
+          <p className="text-[12px] text-[var(--text-muted)]">דף A4 עם שם הבניין, הקישור וקוד ה-QR שלו. אפשר גם לשמור כ-PDF.</p>
+          <div className="flex gap-2 flex-wrap">
+            <Button type="button" variant="outline" onClick={() => handleFlyer(false)}><Printer className="h-4 w-4" />פלאייר לאורך</Button>
+            <Button type="button" variant="outline" onClick={() => handleFlyer(true)}><Printer className="h-4 w-4" />פלאייר לרוחב</Button>
+          </div>
         </div>
       )}
       <div className="pt-3 border-t border-[var(--outline-variant)] flex items-center justify-between gap-3">
