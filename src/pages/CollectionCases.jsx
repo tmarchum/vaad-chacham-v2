@@ -397,6 +397,12 @@ export default function CollectionCases() {
     .sort()
     .slice(-1)[0] || null
 
+  // A month where something was paid but not in full. The shortfall template
+  // ("התקבלו X מתוך Y") only makes sense for such a month — pick the most recent.
+  const shortfallMonthOf = (c) => (Array.isArray(c.unpaid_months) ? c.unpaid_months : [])
+    .filter((m) => m && m.type === 'diff' && Number(m.paid) > 0 && Number(m.expected) > 0)
+    .sort((a, b) => String(b.month).localeCompare(String(a.month)))[0] || null
+
   // ── Handler: WhatsApp dunning (reminder / warning / final notice) ──────────
   // Minutes to block re-sending the SAME step to the same case (guards against
   // a double-click while the first send is still in flight, or a hurried resend).
@@ -413,6 +419,10 @@ export default function CollectionCases() {
     final:    { templateKey: 'resident_payment_final_notice', label: 'התראה אחרונה',
       escalation: () => 'legal_warning',
       vars: ({ who, amountNum, deadlineStr }) => [who, String(amountNum), deadlineStr] },
+    shortfall: { templateKey: 'resident_payment_shortfall', label: 'פירוט חוב', confirmManual: true,
+      escalation: (c) => (c.escalation_level === 'none' ? 'reminder' : c.escalation_level),
+      vars: ({ who, sf }) => [who, monthLabel(sf.month),
+        String(Math.round(Number(sf.paid))), String(Math.round(Number(sf.expected))), String(Math.round(Number(sf.diff)))] },
   }
 
   const sendCaseWhatsapp = async (e, c, kind = 'reminder') => {
@@ -421,6 +431,8 @@ export default function CollectionCases() {
     if (!step) return
     if (!notificationsEnabled) { toastError('יש להפעיל שליחת התראות כדי לשלוח'); return }
     if (sendingReminderId) return // a send is already in flight — ignore the extra click
+    const sf = shortfallMonthOf(c)
+    if (kind === 'shortfall' && !sf) { toastError('אין חודש עם תשלום חלקי לפירוט'); return }
     // Same step sent recently? Don't send it again for this case.
     const last = (Array.isArray(c.history) ? c.history : [])
       .filter((h) => String(h.note || '').includes(step.label))
@@ -449,7 +461,7 @@ export default function CollectionCases() {
       // Sent ONLY through the approved Meta template via the official gateway.
       const res = await systemSendWhatsapp(phone, `${step.label} — יתרת חוב ${amount}`, {
         audience: 'resident',
-        template: { key: step.templateKey, variables: step.vars({ who, periodLabel, amountNum, months, deadlineStr }) },
+        template: { key: step.templateKey, variables: step.vars({ who, periodLabel, amountNum, months, deadlineStr, sf }) },
         buildingId: selectedBuilding?.id, unitId: c.unit_id,
         confirmManual: step.confirmManual,
       })
@@ -698,6 +710,20 @@ export default function CollectionCases() {
                     {sendingReminderId === c.id ? 'שולח…' : 'תזכורת'}
                     {!notificationsEnabled && <BellOff className="h-3 w-3 opacity-50" />}
                   </button>
+                  {c.status !== 'closed' && shortfallMonthOf(c) && (
+                    <button
+                      onClick={(e) => sendCaseWhatsapp(e, c, 'shortfall')}
+                      disabled={!notificationsEnabled || sendingReminderId === c.id}
+                      title={notificationsEnabled ? 'שלח פירוט: התקבלו X מתוך Y' : 'הפעל התראות כדי לשלוח'}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                        !notificationsEnabled || sendingReminderId === c.id
+                          ? 'bg-gray-50 border border-gray-200 text-gray-400 cursor-not-allowed'
+                          : 'bg-blue-50 border border-blue-200 text-blue-700 hover:bg-blue-100'
+                      }`}
+                    >
+                      <FileText className="h-3.5 w-3.5" /> פירוט
+                    </button>
+                  )}
                   {c.status !== 'closed' && (
                     <button
                       onClick={(e) => sendCaseWhatsapp(e, c, 'warning')}
