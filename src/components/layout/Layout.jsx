@@ -181,8 +181,13 @@ function Layout() {
         </header>
 
         {/* ── Page canvas ── */}
-        <main className="flex-1 overflow-y-auto px-4 py-5 md:px-6 lg:px-8 lg:py-6">
-          <div className="max-w-[1400px] mx-auto">
+        {/* overflow-x-hidden: the canvas must never pan sideways on mobile. A
+            stray wide child (a sub-pixel border, a long unbreakable label) would
+            otherwise make the whole page draggable and off-centre. Views that are
+            meant to scroll horizontally (the issues table, the kanban board) keep
+            their own overflow-x-auto wrappers, so they are unaffected. */}
+        <main className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-5 md:px-6 lg:px-8 lg:py-6">
+          <div className="max-w-[1400px] mx-auto min-w-0">
             <PageTabs />
             <JoinRequests buildingId={selectedBuilding?.id} />
             <ErrorBoundary resetKey={location.pathname}>
