@@ -27,16 +27,48 @@ async function sendRoutingNotification(
       .maybeSingle()
     if (!rule?.notify_email) return
 
-    // assigned_to stores a unit_resident id — show the person's name.
-    let assigneeName = ''
-    if (rule.assigned_to) {
-      const { data: m } = await svc.from('unit_residents')
-        .select('first_name, last_name').eq('id', rule.assigned_to).maybeSingle()
-      assigneeName = m ? `${m.first_name || ''} ${m.last_name || ''}`.trim() : ''
-    }
-
     const esc = (s: unknown) => String(s ?? '').replace(/[<>&"]/g, (c) =>
       ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c] as string))
+
+    // מלווה אחראי (assigned_to stores a unit_resident id) — name + phone.
+    let assigneeName = '', assigneePhone = ''
+    if (rule.assigned_to) {
+      const { data: m } = await svc.from('unit_residents')
+        .select('first_name, last_name, phone').eq('id', rule.assigned_to).maybeSingle()
+      if (m) { assigneeName = `${m.first_name || ''} ${m.last_name || ''}`.trim(); assigneePhone = m.phone || '' }
+    }
+
+    // Building name + address — the vendor needs to know where to go.
+    const { data: b } = await svc.from('buildings')
+      .select('name, street, house_number, city').eq('id', issue.building_id).maybeSingle()
+    const address = [b?.street, b?.house_number, b?.city].filter(Boolean).join(' ')
+
+    // Unit number.
+    let unitNo = ''
+    if (issue.unit_id) {
+      const { data: u } = await svc.from('units').select('number').eq('id', issue.unit_id).maybeSingle()
+      unitNo = u?.number || ''
+    }
+
+    // Who opened the issue (reported_by → profile) and a contact phone. Falls
+    // back to the unit's primary resident so the vendor always has someone to
+    // call — this is exactly what the vendor asked us for.
+    let reporterName = '', contactPhone = ''
+    if (issue.reported_by) {
+      const { data: rp } = await svc.from('profiles')
+        .select('first_name, last_name, phone').eq('id', issue.reported_by).maybeSingle()
+      if (rp) { reporterName = `${rp.first_name || ''} ${rp.last_name || ''}`.trim(); contactPhone = rp.phone || '' }
+    }
+    if (!contactPhone && issue.unit_id) {
+      const { data: pr } = await svc.from('unit_residents')
+        .select('phone').eq('unit_id', issue.unit_id).eq('is_primary', true)
+        .not('archived', 'is', true).maybeSingle()
+      contactPhone = pr?.phone || ''
+    }
+
+    const row = (label: string, val: string) =>
+      val ? `<p style="margin:0 0 6px;color:#475569;"><b>${label}:</b> ${esc(val)}</p>` : ''
+
     const html = `
       <div dir="rtl" style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px;">
         <div style="background:linear-gradient(135deg,#7c3aed,#6d28d9);color:#fff;padding:18px;border-radius:12px 12px 0 0;">
@@ -44,9 +76,14 @@ async function sendRoutingNotification(
         </div>
         <div style="background:#f8fafc;padding:18px;border:1px solid #e2e8f0;border-top:none;border-radius:0 0 12px 12px;">
           <p style="margin:0 0 8px;"><b>${esc(issue.title)}</b></p>
-          ${issue.description ? `<p style="margin:0 0 8px;color:#475569;white-space:pre-wrap;">${esc(issue.description)}</p>` : ''}
-          ${assigneeName ? `<p style="margin:0 0 6px;color:#64748b;">מלווה אחראי: ${esc(assigneeName)}</p>` : ''}
-          ${rule.vendor_name ? `<p style="margin:0 0 6px;color:#64748b;">ספק מועדף: ${esc(rule.vendor_name)}</p>` : ''}
+          ${issue.description ? `<p style="margin:0 0 10px;color:#475569;white-space:pre-wrap;">${esc(issue.description)}</p>` : ''}
+          ${row('כתובת', [b?.name, address].filter(Boolean).join(' · '))}
+          ${row('דירה', unitNo)}
+          ${row('פתח/ה את הפנייה', reporterName)}
+          ${row('טלפון ליצירת קשר', contactPhone)}
+          ${row('מלווה אחראי', assigneeName)}
+          ${row('טלפון מלווה', assigneePhone)}
+          ${row('ספק מועדף', rule.vendor_name || '')}
           <p style="margin-top:14px;"><a href="https://vaadly-app.vercel.app/issues" style="color:#2563eb;">לטיפול בפנייה במערכת</a></p>
         </div>
       </div>`
@@ -103,7 +140,7 @@ Deno.serve(async (req: Request) => {
     if (!issueId) return json({ error: 'issueId_required' }, 400)
 
     const { data: issue } = await svc.from('issues')
-      .select('id, building_id, unit_id, title, description, category').eq('id', issueId).maybeSingle()
+      .select('id, building_id, unit_id, title, description, category, reported_by').eq('id', issueId).maybeSingle()
     if (!issue) return json({ error: 'issue_not_found' }, 404)
     if (await buildingInactive(svc, issue.building_id)) return json({ ok: true, skipped: 'building_inactive' })
 
