@@ -19,6 +19,7 @@ import { StatCard } from '@/components/common/StatCard'
 import { TabGroup } from '@/components/ui/tabs'
 import { waLink, telHref } from '@/lib/phone'
 import { toast, toastError } from '@/lib/toast'
+import { OccupancyManager } from '@/components/units/OccupancyManager'
 
 // ─── ListField: Add-item pattern ──────────────────────────────────────────────
 function ListField({ label, items, onAdd, onRemove, placeholder, max, phone, allowExceed }) {
@@ -1013,6 +1014,18 @@ function Units() {
             <DetailRow label="טלפון לחניה" value={pgPhones.length ? pgPhones.join(', ') : undefined} />
             <DetailRow label="חניון" value={cf.parking_lot || undefined} />
             <DetailRow label="הערות" value={detailUnit.notes} />
+
+            {/* ── Occupancy management (move-out / move-in at the unit level) ── */}
+            <div className="pt-3 pb-1">
+              <p className="text-xs font-semibold text-[var(--text-muted)] uppercase tracking-wide mb-2 flex items-center gap-1.5">
+                <KeyRound className="h-3.5 w-3.5" />
+                ניהול תפוסה
+              </p>
+              <OccupancyManager
+                unit={detailUnit}
+                building={buildingMap[detailUnit.buildingId || detailUnit.building_id]}
+              />
+            </div>
 
             {/* ── Archived residents history ─────────────────────────── */}
             {(() => {
