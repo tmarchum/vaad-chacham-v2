@@ -717,11 +717,13 @@ export default function CollectionCases() {
                       </div>
                     )}
 
-                    {/* Vacancy ("gap") debt — assign to leaver / incomer / owner */}
-                    {Number(c.gap_debt) > 0 && (
+                    {/* Vacancy ("gap") net — dues or surplus — assign to leaver / incomer / owner */}
+                    {Number(c.gap_debt) !== 0 && (
                       <div className="mt-2 rounded-[var(--radius)] border border-amber-200 bg-amber-50 p-2.5" onClick={(e) => e.stopPropagation()}>
                         <p className="text-[12px] font-semibold text-amber-800">
-                          חוב תקופת ריקנות: {formatCurrency(c.gap_debt)} — למי לשייך?
+                          {Number(c.gap_debt) > 0
+                            ? `חוב תקופת ריקנות: ${formatCurrency(c.gap_debt)} — למי לשייך?`
+                            : `עודף תקופת ריקנות: ${formatCurrency(Math.abs(Number(c.gap_debt)))} — למי לזקוף?`}
                         </p>
                         <div className="flex flex-wrap gap-1.5 mt-1.5">
                           {[['leaver', 'המשפחה שעזבה'], ['incomer', 'המשפחה הנכנסת'], ['owner', 'בעל הדירה']].map(([key, label]) => (

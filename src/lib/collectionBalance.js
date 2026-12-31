@@ -249,11 +249,14 @@ export function unitOccupancyDebts(fee, occupancies, payments, months) {
     }
   })
 
-  // Gap dues + assignment.
-  let gapDebt = Math.round((gapExpected - gapReceived) * 100) / 100
-  if (gapDebt < fee * 0.1) gapDebt = 0
+  // Gap NET for the vacancy: dues minus any payments made during it. Positive =
+  // owed, negative = a surplus (e.g. a standing order that kept running). Both
+  // follow the SAME manual assignment (leaver / incomer / owner), so assigning
+  // the whole vacancy nets the chosen party correctly.
+  let gapNet = Math.round((gapExpected - gapReceived) * 100) / 100
+  if (Math.abs(gapNet) < fee * 0.1) gapNet = 0
   let assignedTo = null, ownerGap = false
-  if (gapDebt > 0) {
+  if (gapNet !== 0) {
     const flagged = occ.find((o) => o.gap_debt_owner)
     if (flagged?.gap_debt_owner === 'incomer') assignedTo = flagged.id
     else if (flagged?.gap_debt_owner === 'leaver') {
@@ -261,7 +264,7 @@ export function unitOccupancyDebts(fee, occupancies, payments, months) {
       assignedTo = idx > 0 ? occ[idx - 1].id : flagged.id
     } else if (flagged?.gap_debt_owner === 'owner') { assignedTo = flagged.id; ownerGap = true }
   }
-  return { perOcc, gap: { expected: Math.round(gapExpected * 100) / 100, paid: gapReceived, debt: gapDebt, assignedTo, ownerGap } }
+  return { perOcc, gap: { expected: Math.round(gapExpected * 100) / 100, paid: gapReceived, net: gapNet, assignedTo, ownerGap } }
 }
 
 // The escalation ladder: recommended steps by how many days a debt has been
@@ -377,15 +380,15 @@ export async function syncCollectionCases(building) {
     const currentId = (perOcc.find((o) => o.is_current) || perOcc[perOcc.length - 1])?.occupancy_id
 
     for (const o of perOcc) {
-      const assignedGap = gap.debt > 0 && gap.assignedTo === o.occupancy_id ? gap.debt : 0
-      const unassignedGapHere = gap.debt > 0 && !gap.assignedTo && o.occupancy_id === currentId ? gap.debt : 0
-      const total = Math.round((o.debt + assignedGap) * 100) / 100
+      const assignedGap = gap.net !== 0 && gap.assignedTo === o.occupancy_id ? gap.net : 0
+      const unassignedGapHere = gap.net !== 0 && !gap.assignedTo && o.occupancy_id === currentId ? gap.net : 0
+      const total = Math.max(0, Math.round((o.debt + assignedGap) * 100) / 100)
       const r = (o.occupancy_id && contactByOcc[o.occupancy_id]) || contactByUnit[unit.id]
       const existing = (o.occupancy_id && caseByOcc[o.occupancy_id]) ||
         (o.is_current ? legacyByUnit[unit.id] : null)
       if (existing) consumed.add(existing.id)
 
-      if (total > 0 || unassignedGapHere > 0) {
+      if (total > 0 || unassignedGapHere !== 0) {
         const payload = {
           building_id: building.id, unit_id: unit.id, occupancy_id: o.occupancy_id,
           unit_number: unit.number ?? null,

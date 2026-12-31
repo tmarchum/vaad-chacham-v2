@@ -89,7 +89,7 @@ describe('unitOccupancyDebts', () => {
     const occ = [{ id: 'o1', move_in_date: '2026-07-01', move_out_date: null }]
     const { perOcc, gap } = unitOccupancyDebts(500, occ, [], P)
     expect(perOcc[0].debt).toBe(3000)   // Jul..Dec = 6 × 500
-    expect(gap.debt).toBe(0)
+    expect(gap.net).toBe(0)
   })
 
   it('prorates the handover month across both families, both ends counted', () => {
@@ -102,7 +102,7 @@ describe('unitOccupancyDebts', () => {
     const B = perOcc.find(o => o.occupancy_id === 'B')
     expect(A.debt).toBe(3300)   // Jan..May (5×600) + June 15/30×600=300
     expect(B.debt).toBe(3900)   // June 15/30×600=300 + Jul..Dec (6×600)
-    expect(gap.debt).toBe(0)    // the handover month sums to a full month
+    expect(gap.net).toBe(0)    // the handover month sums to a full month
   })
 
   it('a vacant month is gap dues, assignable to the incomer', () => {
@@ -113,7 +113,7 @@ describe('unitOccupancyDebts', () => {
     const { perOcc, gap } = unitOccupancyDebts(600, occ, [], P)
     expect(perOcc.find(o => o.occupancy_id === 'A').debt).toBe(3600) // Jan..Jun
     expect(perOcc.find(o => o.occupancy_id === 'B').debt).toBe(3000) // Aug..Dec
-    expect(gap.debt).toBe(600)        // July empty
+    expect(gap.net).toBe(600)         // July empty
     expect(gap.assignedTo).toBe('B')
   })
 
@@ -124,7 +124,30 @@ describe('unitOccupancyDebts', () => {
     ]
     const pays = [{ month: '2026-07', amount: 600, status: 'paid' }]
     const { gap } = unitOccupancyDebts(600, occ, pays, P)
-    expect(gap.debt).toBe(0)
+    expect(gap.net).toBe(0)
+  })
+
+  it('a vacancy overpayment is a negative gap net, assignable to the leaver', () => {
+    // Like unit 58: leaver underpaid their own months, but a standing order kept
+    // running into the vacancy, overpaying it. Assigning the vacancy to the
+    // leaver nets them to zero.
+    const occ = [
+      { id: 'A', move_in_date: null, move_out_date: '2026-06-30', gap_debt_owner: 'leaver' },
+      { id: 'B', move_in_date: '2026-08-01', move_out_date: null },
+    ]
+    // A owes 600 for its own months (paid 3000 of 3600 Jan..Jun); July (vacant,
+    // due 600) was paid 1200 → gap surplus 600.
+    const pays = [
+      { month: '2026-01', amount: 600 }, { month: '2026-02', amount: 600 },
+      { month: '2026-03', amount: 600 }, { month: '2026-04', amount: 600 },
+      { month: '2026-05', amount: 600 }, { month: '2026-07', amount: 1200 },
+      ...monthRange('2026-08', '2026-12').map(m => ({ month: m, amount: 600 })),
+    ].map(p => ({ ...p, status: 'paid' }))
+    const { perOcc, gap } = unitOccupancyDebts(600, occ, pays, P)
+    expect(perOcc.find(o => o.occupancy_id === 'A').debt).toBe(600)
+    expect(gap.net).toBe(-600)              // 600 due, 1200 paid
+    // 'leaver' flag is on A, which is the first occupancy → assigns to A itself
+    expect(gap.assignedTo).toBe('A')
   })
 
   it('a single current occupancy that pays every month owes nothing', () => {
