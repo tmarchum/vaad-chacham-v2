@@ -5,6 +5,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { formatCurrency, sortByUnitNumber } from '@/lib/utils'
 import { syncCollectionCases, escalationStep } from '@/lib/collectionBalance'
+import { supabase } from '@/lib/supabase'
 import { systemSendWhatsapp } from '@/lib/whatsapp'
 import { isMobile } from '@/lib/phone'
 import { printWarningLetter } from '@/lib/warningLetter'
@@ -119,6 +120,27 @@ export default function CollectionCases() {
       setRecomputing(false)
     }
   }, [selectedBuilding, confirm, refreshCases])
+
+  // Assign a vacancy ("gap") debt to the leaver, the incomer, or the owner.
+  // The choice is stored on the case's occupancy; recompute folds the gap in.
+  const [assigningGap, setAssigningGap] = useState(null)
+  const assignGap = async (c, owner) => {
+    if (!c.occupancy_id) { toastError('אין תפוסה משויכת לתיק'); return }
+    setAssigningGap(c.id)
+    try {
+      const { error } = await supabase.from('occupancies')
+        .update({ gap_debt_owner: owner, updated_at: new Date().toISOString() })
+        .eq('id', c.occupancy_id)
+      if (error) throw error
+      const { opened, closed, updated } = await syncCollectionCases(selectedBuilding)
+      await refreshCases?.()
+      toast(`חוב הריקנות שויך — ${opened} נפתחו, ${updated} עודכנו, ${closed} נסגרו`)
+    } catch (e) {
+      toastError('שיוך חוב הריקנות נכשל')
+    } finally {
+      setAssigningGap(null)
+    }
+  }
 
   // ── Notifications toggle ──────────────────────────────────────────────────
   // Source of truth: selectedBuilding.collection_notifications_enabled (Supabase)
@@ -692,6 +714,23 @@ export default function CollectionCases() {
                         {c.unpaid_months.length > 4 && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-500">+{c.unpaid_months.length - 4}</span>
                         )}
+                      </div>
+                    )}
+
+                    {/* Vacancy ("gap") debt — assign to leaver / incomer / owner */}
+                    {Number(c.gap_debt) > 0 && (
+                      <div className="mt-2 rounded-[var(--radius)] border border-amber-200 bg-amber-50 p-2.5" onClick={(e) => e.stopPropagation()}>
+                        <p className="text-[12px] font-semibold text-amber-800">
+                          חוב תקופת ריקנות: {formatCurrency(c.gap_debt)} — למי לשייך?
+                        </p>
+                        <div className="flex flex-wrap gap-1.5 mt-1.5">
+                          {[['leaver', 'המשפחה שעזבה'], ['incomer', 'המשפחה הנכנסת'], ['owner', 'בעל הדירה']].map(([key, label]) => (
+                            <button key={key} onClick={() => assignGap(c, key)} disabled={assigningGap === c.id}
+                              className="px-2.5 py-1 rounded-full text-[11px] font-semibold border border-amber-300 bg-white text-amber-800 hover:bg-amber-100 disabled:opacity-50">
+                              {label}
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     )}
                   </div>
