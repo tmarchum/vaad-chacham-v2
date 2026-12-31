@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 
 vi.mock('@/lib/supabase', () => ({ supabase: {} }))
 
-import { unitDebt, chargedMonths, monthRange, feedPeriod, openFeedMonth, withoutOpenMonth } from './collectionBalance'
+import { unitDebt, chargedMonths, monthRange, feedPeriod, openFeedMonth, withoutOpenMonth, occupiedFraction, unitOccupancyDebts } from './collectionBalance'
 
 const M = monthRange('2026-01', '2026-11')
 const pay = (month, amount, status = 'paid') => ({ month, amount, status })
@@ -61,6 +61,76 @@ describe('unitDebt', () => {
 
   it('charge placeholders are not money', () => {
     expect(unitDebt(515, [pay('2026-01', 515, 'unpaid')], ['2026-01']).debt).toBe(515)
+  })
+})
+
+describe('occupiedFraction (both ends inclusive)', () => {
+  it('a whole month with no dates is fully covered', () => {
+    expect(occupiedFraction('2026-06', null, null)).toBe(1)
+  })
+  it('a mid-month move-in counts the move-in day', () => {
+    // June has 30 days; 10th..30th inclusive = 21 days
+    expect(occupiedFraction('2026-06', '2026-06-10', null)).toBeCloseTo(21 / 30, 9)
+  })
+  it('a mid-month move-out counts the move-out day', () => {
+    // 1st..20th inclusive = 20 days
+    expect(occupiedFraction('2026-06', null, '2026-06-20')).toBeCloseTo(20 / 30, 9)
+  })
+  it('months outside the window are zero', () => {
+    expect(occupiedFraction('2026-05', '2026-06-01', null)).toBe(0)
+    expect(occupiedFraction('2026-07', null, '2026-06-30')).toBe(0)
+  })
+})
+
+describe('unitOccupancyDebts', () => {
+  const P = monthRange('2026-01', '2026-12')
+
+  it('a family that moved in mid-period is charged only from its move-in month', () => {
+    const occ = [{ id: 'o1', move_in_date: '2026-07-01', move_out_date: null }]
+    const { perOcc, gap } = unitOccupancyDebts(500, occ, [], P)
+    expect(perOcc[0].debt).toBe(3000)   // Jul..Dec = 6 × 500
+    expect(gap.debt).toBe(0)
+  })
+
+  it('prorates the handover month across both families, both ends counted', () => {
+    const occ = [
+      { id: 'A', move_in_date: null, move_out_date: '2026-06-15' },
+      { id: 'B', move_in_date: '2026-06-16', move_out_date: null },
+    ]
+    const { perOcc, gap } = unitOccupancyDebts(600, occ, [], P)
+    const A = perOcc.find(o => o.occupancy_id === 'A')
+    const B = perOcc.find(o => o.occupancy_id === 'B')
+    expect(A.debt).toBe(3300)   // Jan..May (5×600) + June 15/30×600=300
+    expect(B.debt).toBe(3900)   // June 15/30×600=300 + Jul..Dec (6×600)
+    expect(gap.debt).toBe(0)    // the handover month sums to a full month
+  })
+
+  it('a vacant month is gap dues, assignable to the incomer', () => {
+    const occ = [
+      { id: 'A', move_in_date: null, move_out_date: '2026-06-30' },
+      { id: 'B', move_in_date: '2026-08-01', move_out_date: null, gap_debt_owner: 'incomer' },
+    ]
+    const { perOcc, gap } = unitOccupancyDebts(600, occ, [], P)
+    expect(perOcc.find(o => o.occupancy_id === 'A').debt).toBe(3600) // Jan..Jun
+    expect(perOcc.find(o => o.occupancy_id === 'B').debt).toBe(3000) // Aug..Dec
+    expect(gap.debt).toBe(600)        // July empty
+    expect(gap.assignedTo).toBe('B')
+  })
+
+  it('a payment in the vacant month reduces the gap', () => {
+    const occ = [
+      { id: 'A', move_in_date: null, move_out_date: '2026-06-30' },
+      { id: 'B', move_in_date: '2026-08-01', move_out_date: null },
+    ]
+    const pays = [{ month: '2026-07', amount: 600, status: 'paid' }]
+    const { gap } = unitOccupancyDebts(600, occ, pays, P)
+    expect(gap.debt).toBe(0)
+  })
+
+  it('a single current occupancy that pays every month owes nothing', () => {
+    const occ = [{ id: 'o1', move_in_date: null, move_out_date: null }]
+    const { perOcc } = unitOccupancyDebts(515, occ, P.map(m => pay(m, 515)), P)
+    expect(perOcc[0].debt).toBe(0)
   })
 })
 

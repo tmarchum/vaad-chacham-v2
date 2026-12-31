@@ -123,6 +123,147 @@ export function unitDebt(fee, payments, months) {
   }
 }
 
+// ── Occupancy-aware debt ─────────────────────────────────────────────────────
+// A unit is occupied by one family at a time (an "occupancy" with move_in /
+// move_out). A family is charged only for the period it lived there; the
+// transition month is prorated by days (BOTH ends count — a same-day handover
+// is blocked at input, so no day is ever billed twice). Months the unit stood
+// empty are "gap" dues, assigned by hand to the leaver, the incomer, or (for a
+// rented unit) the owner.
+
+/** Days in a 'YYYY-MM'. */
+export function daysInMonthOf(ym) {
+  const [y, m] = ym.split('-').map(Number)
+  return new Date(y, m, 0).getDate()
+}
+
+/**
+ * Fraction (0..1) of month `ym` an occupancy covers, both ends inclusive.
+ * moveIn null → covered from the 1st; moveOut null → covered to month end.
+ */
+export function occupiedFraction(ym, moveIn, moveOut) {
+  const dim = daysInMonthOf(ym)
+  const first = `${ym}-01`
+  const last = `${ym}-${String(dim).padStart(2, '0')}`
+  const start = moveIn && moveIn > first ? moveIn : first
+  const end = moveOut && moveOut < last ? moveOut : last
+  if (end < start || end < first || start > last) return 0
+  const day = (s) => Number(s.slice(8, 10))
+  return (day(end) - day(start) + 1) / dim   // inclusive of both endpoints
+}
+
+/** Greedy oldest-first breakdown of one occupancy over its own (prorated) months. */
+function occupancyBreakdown(fee, occ, received, monthsInPeriod) {
+  // Each month this occupancy touches, with its prorated charge.
+  const owned = []
+  for (const ym of monthsInPeriod) {
+    const frac = occupiedFraction(ym, occ.move_in_date, occ.move_out_date)
+    if (frac > 0) owned.push({ month: ym, expected: Math.round(fee * frac * 100) / 100 })
+  }
+  const unpaid_months = []
+  let left = received
+  for (const m of owned) {
+    if (left >= m.expected - 0.5) { left -= m.expected; continue }
+    if (left > 0.5) {
+      unpaid_months.push({ month: m.month, type: 'diff', paid: Math.round(left * 100) / 100, expected: m.expected, diff: Math.round((m.expected - left) * 100) / 100 })
+    } else {
+      unpaid_months.push({ month: m.month, type: 'unpaid', paid: 0, expected: m.expected, diff: m.expected })
+    }
+    left = 0
+  }
+  return unpaid_months
+}
+
+/**
+ * Debt per occupancy for one unit.
+ *
+ * - Expected: each charged month is prorated across the occupancies that cover
+ *   it; what no occupancy covers is a gap.
+ * - Payments/waivers: a whole payment filed under a month goes to that month's
+ *   main occupancy (the one covering most of it); a payment in a fully-empty
+ *   month reduces the gap; a payment filed after the period goes to the current
+ *   (open) occupancy.
+ * - Gap dues fold into the occupancy named by `gap_debt_owner` ('incomer' = the
+ *   occupancy that holds the flag; 'leaver' = the one right before it; 'owner' =
+ *   kept as owner_gap on that occupancy). Unassigned gap is reported separately.
+ *
+ * @returns {{ perOcc: Array, gap: {expected:number, paid:number, debt:number, assignedTo:string|null, ownerGap:boolean} }}
+ */
+export function unitOccupancyDebts(fee, occupancies, payments, months) {
+  fee = Number(fee) || 0
+  const occ = (occupancies || []).map((o) => ({ ...o, expected: 0, received: 0 }))
+  // sort by move-in so "the one before" is well-defined
+  occ.sort((a, b) => String(a.move_in_date || '').localeCompare(String(b.move_in_date || '')))
+  const last = months[months.length - 1]
+  // Dues start when the first family moved in — months before that are not
+  // "gap" (the unit simply was not under management yet). A trailing vacancy
+  // after the last move-out IS a gap. If any occupancy has no move-in date,
+  // treat coverage as open from the period's start.
+  const anyNullIn = occ.some((o) => !o.move_in_date)
+  const moveIns = occ.map((o) => o.move_in_date).filter(Boolean)
+  const earliestIn = anyNullIn || !moveIns.length ? null : moveIns.reduce((a, b) => (a < b ? a : b))
+
+  // Expected (prorated) + which occupancy owns each month.
+  const monthOwner = {}
+  let gapExpected = 0
+  for (const ym of months) {
+    const fracs = occ.map((o) => occupiedFraction(ym, o.move_in_date, o.move_out_date))
+    const total = fracs.reduce((a, b) => a + b, 0)
+    // Never bill a month above one full fee, even if backfilled occupancies
+    // overlap: scale their shares down so the month sums to at most the fee.
+    const cap = total > 1 ? 1 / total : 1
+    let bestI = -1, bestFrac = 0
+    fracs.forEach((f, i) => {
+      occ[i].expected += fee * f * cap
+      if (f > bestFrac) { bestFrac = f; bestI = i }
+    })
+    monthOwner[ym] = bestFrac > 0 ? bestI : -1
+    const inSpan = earliestIn ? occupiedFraction(ym, earliestIn, null) : 1
+    gapExpected += fee * Math.max(0, inSpan - Math.min(1, total))
+  }
+
+  // Payments/waivers attributed by month.
+  let gapReceived = 0
+  for (const p of payments || []) {
+    if (NOT_MONEY.includes(p.status) && p.status !== 'waived') continue
+    const amt = Number(p.amount) || 0
+    let i = monthOwner[p.month]
+    if (i === undefined) i = (last && p.month > last) ? occ.findIndex((o) => !o.move_out_date) : -1
+    if (i >= 0) occ[i].received += amt
+    else if (p.status !== 'waived') gapReceived += amt
+  }
+
+  const perOcc = occ.map((o) => {
+    const expected = Math.round(o.expected * 100) / 100
+    const received = o.received
+    let debt = Math.round((expected - received) * 100) / 100
+    if (fee <= 0 || debt < fee * 0.1) debt = 0
+    const unpaid_months = debt > 0 ? occupancyBreakdown(fee, o, received, months) : []
+    return {
+      occupancy_id: o.id, family_last_name: o.family_last_name,
+      move_in_date: o.move_in_date, move_out_date: o.move_out_date,
+      is_current: !o.move_out_date,
+      expected, paid: received, debt, unpaid_months,
+      months_overdue: unpaid_months.length,
+      full_months: debt > 0 ? Math.max(1, Math.floor(debt / fee)) : 0,
+    }
+  })
+
+  // Gap dues + assignment.
+  let gapDebt = Math.round((gapExpected - gapReceived) * 100) / 100
+  if (gapDebt < fee * 0.1) gapDebt = 0
+  let assignedTo = null, ownerGap = false
+  if (gapDebt > 0) {
+    const flagged = occ.find((o) => o.gap_debt_owner)
+    if (flagged?.gap_debt_owner === 'incomer') assignedTo = flagged.id
+    else if (flagged?.gap_debt_owner === 'leaver') {
+      const idx = occ.indexOf(flagged)
+      assignedTo = idx > 0 ? occ[idx - 1].id : flagged.id
+    } else if (flagged?.gap_debt_owner === 'owner') { assignedTo = flagged.id; ownerGap = true }
+  }
+  return { perOcc, gap: { expected: Math.round(gapExpected * 100) / 100, paid: gapReceived, debt: gapDebt, assignedTo, ownerGap } }
+}
+
 // The escalation ladder: recommended steps by how many days a debt has been
 // outstanding. Manual-initiated — the system only says which step is due now.
 export const escalationLadder = [
@@ -164,15 +305,19 @@ export async function syncCollectionCases(building) {
   const [u, p, c] = await Promise.all([
     supabase.from('units').select('id,number,rooms,area,monthly_fee,board_member,custom_fields').eq('building_id', building.id),
     supabase.from('payments').select('unit_id,month,amount,status').eq('building_id', building.id),
-    supabase.from('collection_cases').select('id,unit_id,status').eq('building_id', building.id).neq('status', 'closed'),
+    supabase.from('collection_cases').select('id,unit_id,occupancy_id,status').eq('building_id', building.id).neq('status', 'closed'),
   ])
   const err = u.error || p.error || c.error
   if (err) throw err
   const units = u.data || []
   const { data: residents, error: rErr } = await supabase.from('unit_residents')
-    .select('unit_id,last_name,email,phone,is_primary,archived')
+    .select('unit_id,last_name,email,phone,is_primary,archived,occupancy_id')
     .in('unit_id', units.map(x => x.id))
   if (rErr) throw rErr
+  const { data: occRows, error: oErr } = await supabase.from('occupancies')
+    .select('id,unit_id,family_last_name,move_in_date,move_out_date,gap_debt_owner')
+    .eq('building_id', building.id)
+  if (oErr) throw oErr
 
   // The charged period is what the bank feed covers. Payment records cannot
   // set it: one filed under an earlier year or a month ahead would stretch
@@ -201,48 +346,78 @@ export async function syncCollectionCases(building) {
     : chargedMonths(p.data)
   const payByUnit = {}
   for (const row of p.data || []) (payByUnit[row.unit_id] ||= []).push(row)
-  const primary = {}
+  const occByUnit = {}
+  for (const o of occRows || []) (occByUnit[o.unit_id] ||= []).push(o)
+  // Contact per occupancy: its primary resident (or any), with a unit-level fallback.
+  const contactByOcc = {}, contactByUnit = {}
   for (const r of residents || []) {
-    if (r.archived) continue
-    if (r.is_primary || !primary[r.unit_id]) primary[r.unit_id] = r
+    if (r.archived && r.occupancy_id == null) continue
+    if (r.occupancy_id) {
+      if (r.is_primary || !contactByOcc[r.occupancy_id]) contactByOcc[r.occupancy_id] = r
+    }
+    if (!r.archived && (r.is_primary || !contactByUnit[r.unit_id])) contactByUnit[r.unit_id] = r
   }
-  const openCase = {}
-  for (const row of c.data || []) openCase[row.unit_id] = row
+  // Existing non-closed cases, keyed by occupancy; legacy ones (no occupancy) by unit.
+  const caseByOcc = {}, legacyByUnit = {}
+  for (const row of c.data || []) {
+    if (row.occupancy_id) caseByOcc[row.occupancy_id] = row
+    else legacyByUnit[row.unit_id] = row
+  }
+  const consumed = new Set()
 
   let opened = 0, closed = 0, updated = 0
   for (const unit of units) {
     const fee = calcUnitFee(unit, building)
-    const d = unitDebt(fee, withoutOpenMonth(payByUnit[unit.id], open, fee), months)
-    const existing = openCase[unit.id]
-    if (d.debt > 0) {
-      const r = primary[unit.id]
-      const payload = {
-        building_id: building.id, unit_id: unit.id,
-        unit_number: unit.number ?? null,
-        // Family name only — a debt is the household's, and cases are printed and exported.
-        resident_name: (r?.last_name || '').trim() || null,
-        resident_email: r?.email || null,
-        resident_phone: r?.phone || null,
-        total_debt: d.debt, months_overdue: d.months_overdue,
-        unpaid_months: d.unpaid_months,
-        escalation_level: escalationForMonths(d.full_months), status: 'open',
+    const occs = occByUnit[unit.id] || []
+    // A unit with no occupancy record falls back to a single implicit whole-period one.
+    const effectiveOccs = occs.length ? occs : [{ id: null, family_last_name: null, move_in_date: null, move_out_date: null }]
+    const { perOcc, gap } = unitOccupancyDebts(
+      fee, effectiveOccs, withoutOpenMonth(payByUnit[unit.id], open, fee), months,
+    )
+    const currentId = (perOcc.find((o) => o.is_current) || perOcc[perOcc.length - 1])?.occupancy_id
+
+    for (const o of perOcc) {
+      const assignedGap = gap.debt > 0 && gap.assignedTo === o.occupancy_id ? gap.debt : 0
+      const unassignedGapHere = gap.debt > 0 && !gap.assignedTo && o.occupancy_id === currentId ? gap.debt : 0
+      const total = Math.round((o.debt + assignedGap) * 100) / 100
+      const r = (o.occupancy_id && contactByOcc[o.occupancy_id]) || contactByUnit[unit.id]
+      const existing = (o.occupancy_id && caseByOcc[o.occupancy_id]) ||
+        (o.is_current ? legacyByUnit[unit.id] : null)
+      if (existing) consumed.add(existing.id)
+
+      if (total > 0 || unassignedGapHere > 0) {
+        const payload = {
+          building_id: building.id, unit_id: unit.id, occupancy_id: o.occupancy_id,
+          unit_number: unit.number ?? null,
+          resident_name: (o.family_last_name || r?.last_name || '').trim() || null,
+          resident_email: r?.email || null,
+          resident_phone: r?.phone || null,
+          total_debt: total, months_overdue: o.months_overdue,
+          unpaid_months: o.unpaid_months,
+          gap_debt: (assignedGap || unassignedGapHere) || null,
+          escalation_level: escalationForMonths(o.full_months), status: 'open',
+        }
+        if (existing) {
+          const { error } = await supabase.from('collection_cases').update(payload).eq('id', existing.id)
+          if (error) throw error
+          updated++
+        } else {
+          const { error } = await supabase.from('collection_cases').insert(payload)
+          if (error) throw error
+          opened++
+        }
       }
-      if (existing) {
-        const { error } = await supabase.from('collection_cases').update(payload).eq('id', existing.id)
-        if (error) throw error
-        updated++
-      } else {
-        const { error } = await supabase.from('collection_cases').insert(payload)
-        if (error) throw error
-        opened++
-      }
-    } else if (existing) {
-      const { error } = await supabase.from('collection_cases')
-        .update({ total_debt: 0, months_overdue: 0, unpaid_months: [], status: 'closed', auto_closed: true })
-        .eq('id', existing.id)
-      if (error) throw error
-      closed++
     }
+  }
+
+  // Close any previously-open case we did not refresh (debt cleared, or occupancy gone).
+  for (const row of c.data || []) {
+    if (consumed.has(row.id)) continue
+    const { error } = await supabase.from('collection_cases')
+      .update({ total_debt: 0, months_overdue: 0, unpaid_months: [], gap_debt: null, status: 'closed', auto_closed: true })
+      .eq('id', row.id)
+    if (error) throw error
+    closed++
   }
   return { opened, closed, updated }
 }
