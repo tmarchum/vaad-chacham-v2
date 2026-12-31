@@ -150,6 +150,18 @@ describe('unitOccupancyDebts', () => {
     expect(gap.assignedTo).toBe('A')
   })
 
+  it('payments filed before the period are ignored, not treated as a vacancy', () => {
+    // A single family for the whole period, plus last-year (pre-period) payments.
+    const occ = [{ id: 'o1', move_in_date: null, move_out_date: null }]
+    const pays = [
+      { month: '2025-10', amount: 465 }, { month: '2025-11', amount: 465 }, { month: '2025-12', amount: 465 },
+      ...P.map(m => ({ month: m, amount: 570 })),
+    ].map(p => ({ ...p, status: 'paid' }))
+    const { perOcc, gap } = unitOccupancyDebts(570, occ, pays, P)
+    expect(perOcc[0].debt).toBe(0)
+    expect(gap.net).toBe(0)   // the 2025 money is not vacancy money
+  })
+
   it('a single current occupancy that pays every month owes nothing', () => {
     const occ = [{ id: 'o1', move_in_date: null, move_out_date: null }]
     const { perOcc } = unitOccupancyDebts(515, occ, P.map(m => pay(m, 515)), P)

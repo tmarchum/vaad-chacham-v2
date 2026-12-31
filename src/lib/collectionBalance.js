@@ -228,7 +228,13 @@ export function unitOccupancyDebts(fee, occupancies, payments, months) {
     if (NOT_MONEY.includes(p.status) && p.status !== 'waived') continue
     const amt = Number(p.amount) || 0
     let i = monthOwner[p.month]
-    if (i === undefined) i = (last && p.month > last) ? occ.findIndex((o) => !o.move_out_date) : -1
+    if (i === undefined) {
+      // A month after the period is still money received (credit the current
+      // family). A month BEFORE the period is ignored, exactly as the
+      // whole-period engine did — it is not vacancy money.
+      if (last && p.month > last) i = occ.findIndex((o) => !o.move_out_date)
+      else continue
+    }
     if (i >= 0) occ[i].received += amt
     else if (p.status !== 'waived') gapReceived += amt
   }
